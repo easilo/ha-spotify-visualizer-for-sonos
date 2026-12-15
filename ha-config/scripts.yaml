@@ -1,0 +1,137 @@
+spotify_play_on_sonos:
+  alias: "Spotify Play on Sonos (Connect Bounce)"
+  mode: queued
+  fields:
+    spotifyplus_entity:
+      description: "SpotifyPlus media_player entity_id"
+      example: "media_player.spotifyplus_yourname"
+    target_sonos_name:
+      description: "Exact Spotify Connect device name of the target Sonos coordinator room"
+      example: "Living Room"
+    bounce_device_name:
+      description: "Name of the silent HA OS Spotify Connect app"
+      default: "HA Bounce"
+    uri:
+      description: "Spotify URI (track, album, playlist, or artist)"
+      example: "spotify:track:0U0ldCRmgCqhVvD6ksG63j"
+    shuffle:
+      description: "Optional shuffle state for context playback"
+      default: false
+  sequence:
+    - variables:
+        bounce_name: "{{ bounce_device_name | default('HA Bounce', true) }}"
+        use_shuffle: "{{ shuffle | default(false) | bool(false) }}"
+    - variables:
+        is_track: "{{ uri.startswith('spotify:track:') }}"
+        active_source: "{{ state_attr(spotifyplus_entity, 'source') | default('', true) }}"
+        is_already_active: >-
+          {{ states(spotifyplus_entity) in ['playing', 'paused']
+             and active_source | lower == target_sonos_name | lower }}
+
+    - action: media_player.turn_on
+      continue_on_error: true
+      target:
+        entity_id: "{{ spotifyplus_entity }}"
+
+    - choose:
+        # PATH 1: Sonos already holds an active Spotify Connect session — play directly
+        - conditions:
+            - condition: template
+              value_template: "{{ is_already_active }}"
+          sequence:
+            - if: "{{ is_track }}"
+              then:
+                - action: spotifyplus.player_media_play_tracks
+                  data:
+                    entity_id: "{{ spotifyplus_entity }}"
+                    uris: "{{ uri }}"
+                    device_id: "{{ target_sonos_name }}"
+              else:
+                - action: spotifyplus.player_media_play_context
+                  data:
+                    entity_id: "{{ spotifyplus_entity }}"
+                    context_uri: "{{ uri }}"
+                    device_id: "{{ target_sonos_name }}"
+                    shuffle: "{{ use_shuffle }}"
+            - variables:
+                sync_result:
+                  mode: "spotify_connect"
+                  bounced: false
+                  warning: ""
+            - stop: "Started directly on active Sonos Spotify Connect session"
+              response_variable: sync_result
+
+      # PATH 2: Cold start — bounce through muted HA librespot, then transfer to Sonos
+      default:
+        - action: "{{ 'spotifyplus.player_media_play_tracks' if is_track else 'spotifyplus.player_media_play_context' }}"
+          continue_on_error: true
+          data: >-
+            {% if is_track %}
+              {{ {'entity_id': spotifyplus_entity, 'uris': uri, 'device_id': bounce_name} }}
+            {% else %}
+              {{ {'entity_id': spotifyplus_entity, 'context_uri': uri, 'device_id': bounce_name, 'shuffle': use_shuffle} }}
+            {% endif %}
+        - delay:
+            milliseconds: 900
+        - action: spotifyplus.player_transfer_playback
+          continue_on_error: true
+          data:
+            entity_id: "{{ spotifyplus_entity }}"
+            device_id: "{{ target_sonos_name }}"
+            play: true
+            delay: 0.5
+            refresh_device_list: true
+            force_activate_device: true
+        - delay:
+            seconds: 1
+
+        # Query live playback state directly (do not rely on stale polled state_attr)
+        - action: spotifyplus.get_player_playback_state
+          continue_on_error: true
+          data:
+            entity_id: "{{ spotifyplus_entity }}"
+          response_variable: live_state
+
+        - variables:
+            live_device_name: >-
+              {{ live_state.result.device.name | default('') if live_state is defined and live_state.result is defined and live_state.result.device is defined else '' }}
+
+        - if:
+            - condition: template
+              value_template: "{{ live_device_name | lower == target_sonos_name | lower
+                 and live_state.result.is_playing | default(false) }}"
+          then:
+            - action: homeassistant.update_entity
+              continue_on_error: true
+              target:
+                entity_id: "{{ spotifyplus_entity }}"
+            - variables:
+                sync_result:
+                  mode: "spotify_connect"
+                  bounced: true
+                  warning: ""
+            - stop: "Bounced to Sonos Spotify Connect"
+              response_variable: sync_result
+          else:
+            # Fallback: play directly via SpotifyPlus (Sonos Local Queue) so music still plays
+            - if: "{{ is_track }}"
+              then:
+                - action: spotifyplus.player_media_play_tracks
+                  data:
+                    entity_id: "{{ spotifyplus_entity }}"
+                    uris: "{{ uri }}"
+                    device_id: "{{ target_sonos_name }}"
+              else:
+                - action: spotifyplus.player_media_play_context
+                  data:
+                    entity_id: "{{ spotifyplus_entity }}"
+                    context_uri: "{{ uri }}"
+                    device_id: "{{ target_sonos_name }}"
+                    shuffle: "{{ use_shuffle }}"
+            - variables:
+                sync_result:
+                  mode: "sonos_local_queue"
+                  bounced: false
+                  warning: "Bounce failed"
+            - stop: "Fell back to Sonos Local Queue"
+              response_variable: sync_result

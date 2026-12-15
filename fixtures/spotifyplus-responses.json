@@ -1,0 +1,43 @@
+{
+  "search_tracks": {
+    "result": {
+      "items": [
+        {
+          "uri": "spotify:track:2VEZx7NWsZ1D0eJ4uv5Fym",
+          "name": "Digital Love",
+          "artists": [
+            {
+              "name": "Daft Punk"
+            }
+          ],
+          "album": {
+            "name": "Discovery",
+            "images": [
+              {
+                "url": "https://i.scdn.co/image/ab67616d0000b2731e81bff9807a9e629fce5ade",
+                "height": 640,
+                "width": 640
+              }
+            ]
+          },
+          "image_url": "https://i.scdn.co/image/ab67616d0000b2731e81bff9807a9e629fce5ade"
+        }
+      ]
+    }
+  },
+  "get_player_queue_info": {
+    "result": {
+      "currently_playing": {},
+      "queue": []
+    }
+  },
+  "get_player_playback_state": {
+    "result": {
+      "is_empty": true,
+      "is_playing": false,
+      "device": {
+        "name": null
+      }
+    }
+  }
+}

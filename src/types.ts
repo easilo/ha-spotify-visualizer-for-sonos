@@ -1,0 +1,96 @@
+export interface Speaker {
+  entity_id: string;
+  spotify_name: string;
+  label: string;
+}
+export interface CardConfig {
+  type: string;
+  spotifyplus_entity: string;
+  bounce_script?: string;
+  bounce_device_name?: string;
+  visualizer_select_entity?: string;
+  default_speaker: string;
+  poll_interval_seconds?: number;
+  speakers: Speaker[];
+}
+export function validateConfig(config: CardConfig) {
+  const player = /^media_player\.[a-z0-9_]+$/;
+  if (!player.test(config.spotifyplus_entity))
+    throw Error("Set spotifyplus_entity to a media player.");
+  if (
+    !Array.isArray(config.speakers) ||
+    !config.speakers.length ||
+    config.speakers.some(
+      (s) =>
+        !s ||
+        !player.test(s.entity_id) ||
+        !s.spotify_name?.trim() ||
+        !s.label?.trim(),
+    ) ||
+    new Set(config.speakers.map((s) => s.entity_id)).size !==
+      config.speakers.length
+  )
+    throw Error(
+      "Each speaker needs a unique media player entity_id, spotify_name and label.",
+    );
+  if (!config.speakers.some((s) => s.entity_id === config.default_speaker))
+    throw Error("default_speaker must be in speakers.");
+  if (
+    !/^script\.[a-z0-9_]+$/.test(
+      config.bounce_script ?? "script.spotify_play_on_sonos",
+    )
+  )
+    throw Error("Invalid bounce_script.");
+  if (
+    config.visualizer_select_entity &&
+    !/^input_select\.[a-z0-9_]+$/.test(config.visualizer_select_entity)
+  )
+    throw Error("Invalid visualizer_select_entity.");
+  const poll = config.poll_interval_seconds ?? 15;
+  if (!Number.isFinite(poll) || poll < 1)
+    throw Error("poll_interval_seconds must be at least 1.");
+}
+
+export interface Entity {
+  state: string;
+  last_changed?: string;
+  attributes: {
+    group_members?: string[];
+    friendly_name?: string;
+    volume_level?: number;
+    source?: string;
+    media_content_id?: string;
+    media_title?: string;
+    media_artist?: string;
+    media_album_name?: string;
+    media_duration?: number;
+    media_position?: number;
+    media_position_updated_at?: string;
+    entity_picture?: string;
+    shuffle?: boolean;
+    repeat?: string;
+  };
+}
+export interface Hass {
+  states: Record<string, Entity | undefined>;
+  callService(
+    domain: string,
+    service: string,
+    data: Record<string, unknown>,
+  ): Promise<unknown>;
+  callWS(message: Record<string, unknown>): Promise<unknown>;
+}
+export type Mode =
+  "spotify_connect" | "sonos_local_queue" | "sonos_other" | "idle";
+export const categories = ["tracks", "albums", "artists", "playlists"] as const;
+export type Category = (typeof categories)[number];
+export interface Item {
+  name: string;
+  uri: string;
+  subtitle: string;
+  image?: string;
+}
+export interface Queue {
+  current?: Item;
+  items: Item[];
+}

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Spotify Sonos Card · Local demo</title>
+    <style>
+      body {
+        background: #08080e;
+        color: #c6c3d9;
+        font: 14px system-ui;
+        margin: 0 auto;
+        max-width: 1020px;
+        padding: clamp(10px, 3vw, 42px);
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 18px;
+        flex-wrap: wrap;
+      }
+      strong {
+        margin-right: auto;
+      }
+      button {
+        background: #22222f;
+        color: inherit;
+        border: 1px solid #41414f;
+        padding: 8px 14px;
+        border-radius: 18px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Local demo · Simulated speakers</strong><button>Spotify</button
+      ><button>TV</button><button>Idle</button><button>Local queue</button>
+    </header>
+    <spotify-sonos-card></spotify-sonos-card>
+    <script type="module" src="/demo.ts"></script>
+  </body>
+</html>

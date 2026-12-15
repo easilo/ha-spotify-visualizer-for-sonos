@@ -1,0 +1,17 @@
+type: custom:spotify-sonos-card
+spotifyplus_entity: media_player.spotifyplus_yourname
+bounce_script: script.spotify_play_on_sonos
+bounce_device_name: "HA Bounce"
+# visualizer_select_entity: input_select.spotify_visualizer_style # optional
+default_speaker: media_player.living_room_sonos
+poll_interval_seconds: 15
+speakers:
+  - entity_id: media_player.living_room_sonos
+    spotify_name: "Living Room"
+    label: "Living Room"
+  - entity_id: media_player.kitchen_sonos
+    spotify_name: "Kitchen"
+    label: "Kitchen"
+  - entity_id: media_player.bedroom_sonos
+    spotify_name: "Bedroom"
+    label: "Bedroom"
