@@ -5,3 +5,4 @@ coverage/
 *.log
 *.local
 .DS_Store
+/spotify_sonos_card_implementation_plan.md

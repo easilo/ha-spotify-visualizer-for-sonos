@@ -13,11 +13,11 @@ The six visualizers generate motion from track identity, volume and playback sta
 
 ## Install manually on Home Assistant OS
 
-1. Set up native Sonos and SpotifyPlus with Spotify Premium and the desktop player authorization described in [the plan](spotify_sonos_card_implementation_plan.md#31-prerequisites). Configure the Spotify Connect app as a muted receiver named `HA Bounce`. Confirm it is muted before testing playback.
+1. Set up native Sonos and SpotifyPlus with Spotify Premium. Complete the SpotifyPlus desktop player OAuth2 setup for Sonos transfers. Configure the Spotify Connect app as a muted receiver named `HA Bounce`. Confirm it is muted before testing playback.
 2. Merge the top-level entry in [ha-config/scripts.yaml](ha-config/scripts.yaml) into your scripts and reload scripts. Preserve existing entries. The script expects SpotifyPlus to be available even on the direct Sonos fallback path.
 3. Copy the built module to `/config/www/spotify-sonos-card.js`. Add `/local/spotify-sonos-card.js?v=1` as a JavaScript module in dashboard resources. Increment `v` when replacing the bundle.
 4. Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual card. Replace the sample entity IDs, labels and Spotify Connect device names. Include every possible group coordinator. For a wall display, put the card alone in a panel view.
-5. Optionally create an input select with the six preset IDs in [the plan](spotify_sonos_card_implementation_plan.md#33-optional-global-visualizer-helper). Uncomment `visualizer_select_entity` and set its entity ID. Otherwise the preset is saved in the current browser.
+5. To sync visualizers across devices, create an input select with the options `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form` and `particle_dance`. Uncomment `visualizer_select_entity` and set its entity ID. Otherwise the preset is saved in the current browser.
 
 ## Checks before household use
 
