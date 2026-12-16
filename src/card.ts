@@ -37,6 +37,8 @@ export class SpotifySonosCard extends LitElement {
   private volumeTimer?: number;
   private searchTimer?: number;
   private seek?: number;
+  private seekTimer?: number;
+  private roomTimers = new Map<string, number>();
   private volume?: number;
   private panel?: Panel;
   private busy = false;
@@ -49,7 +51,7 @@ export class SpotifySonosCard extends LitElement {
   private queue?: Queue;
   private nextPoll = 0;
   private polling = false;
-  private confirm?: string;
+  private confirm?: number;
   private revision = 0;
   private locked = read("locked") === "true";
   private art?: string;
@@ -85,6 +87,9 @@ export class SpotifySonosCard extends LitElement {
     super.disconnectedCallback();
   }
   private clearInput() {
+    window.clearTimeout(this.seekTimer);
+    this.roomTimers.forEach((timer) => window.clearTimeout(timer));
+    this.roomTimers.clear();
     window.clearTimeout(this.volumeTimer);
     this.volume = undefined;
     this.seek = undefined;
@@ -107,7 +112,7 @@ export class SpotifySonosCard extends LitElement {
     const key = this.locked ? "" : (this.art ?? "");
     if (key === this.colorKey) return;
     this.colorKey = key;
-    this.palette = pink;
+    if (!key) this.palette = pink;
     if (key)
       void extractPalette(key).then((palette) => {
         if (this.colorKey === key) {
@@ -230,9 +235,9 @@ export class SpotifySonosCard extends LitElement {
           : undefined;
       this.close();
     });
-  private skip = (position: number, uri: string) => {
+  private skip = (position: number) => {
     if (position > 5) {
-      this.confirm = uri;
+      this.confirm = position;
       this.requestUpdate();
       return;
     }
@@ -247,7 +252,7 @@ export class SpotifySonosCard extends LitElement {
           this.state.mode !== "spotify_connect"
         )
           return;
-        await command(this.hass, id, "media_next_track");
+        await command(this.hass, this.state.transport, "media_next_track");
       }
       this.close();
     });
@@ -264,6 +269,20 @@ export class SpotifySonosCard extends LitElement {
       this.art = undefined;
       this.close();
     });
+  private setRoom = (id: string, level: number) => {
+    window.clearTimeout(this.roomTimers.get(id));
+    this.roomTimers.set(
+      id,
+      window.setTimeout(async () => {
+        this.roomTimers.delete(id);
+        try {
+          await setVolume(this.hass, id, level);
+        } catch (e) {
+          this.fail(e);
+        }
+      }, 120),
+    );
+  };
   private setGroup = (value: number) => {
     this.volume = value;
     this.requestUpdate();
@@ -322,7 +341,7 @@ export class SpotifySonosCard extends LitElement {
           p.room,
           this.changeRoom,
           (id) => this.run(() => toggleGroup(this.hass, this.target, id)),
-          (id, level) => this.run(() => setVolume(this.hass, id, level)),
+          this.setRoom,
         );
       case "visualizers":
         return visualizerOverlay(
@@ -348,8 +367,8 @@ export class SpotifySonosCard extends LitElement {
         return html``;
     }
   }
-  render() {
-    if (!this.config || !this.hass) return nothing;
+  protected willUpdate() {
+    if (!this.config || !this.hass) return;
     const p = this.state;
     if (
       p.mode === "spotify_connect" ||
@@ -359,6 +378,10 @@ export class SpotifySonosCard extends LitElement {
     )
       this.fallback = undefined;
     this.updateArt(p);
+  }
+  render() {
+    if (!this.config || !this.hass) return nothing;
+    const p = this.state;
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
     const { primary, secondary, glow } = this.palette;
     const feedback = html`${this.busy ? html`<p role="status">Working…</p>` : nothing}
@@ -375,16 +398,22 @@ export class SpotifySonosCard extends LitElement {
           open: this.open,
           volume: this.setGroup,
           command: (service, data) =>
-            this.run(() => command(this.hass, this.target, service, data)),
+            this.run(() => command(this.hass, p.transport, service, data)),
           seek: (position, commit) => {
-            this.seek = commit ? undefined : position;
+            window.clearTimeout(this.seekTimer);
+            this.seek = position;
             this.requestUpdate();
-            if (commit)
+            if (commit) {
               void this.run(() =>
-                command(this.hass, this.target, "media_seek", {
+                command(this.hass, p.transport, "media_seek", {
                   seek_position: position,
                 }),
               );
+              this.seekTimer = window.setTimeout(() => {
+                this.seek = undefined;
+                this.requestUpdate();
+              }, 1200);
+            }
           },
         },
         this.seek,

@@ -142,7 +142,7 @@ it("discards late results from a previous query", async () => {
 });
 it("spaces skips and requires confirmation beyond five", async () => {
   const tracks = Array.from({ length: 6 }, (_, i) => ({
-    uri: "spotify:track:" + i,
+    uri: "spotify:track:" + (i % 5),
     name: "Song " + i,
   }));
   callWS.mockResolvedValue({ response: { result: { queue: tracks } } });
@@ -152,6 +152,7 @@ it("spaces skips and requires confirmation beyond five", async () => {
   rows[5].click();
   await card.updateComplete;
   expect(root.textContent).toContain("Replace the queue");
+  expect(root.querySelectorAll("dialog section")).toHaveLength(1);
   expect(callWS).toHaveBeenCalledTimes(1);
   expect(callService).not.toHaveBeenCalled();
   rows[1].click();

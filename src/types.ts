@@ -1,6 +1,7 @@
 export interface Speaker {
   entity_id: string;
   spotify_name: string;
+  spotify_bridge?: string;
   label: string;
 }
 export interface CardConfig {

@@ -2,7 +2,7 @@
 
 Run `npm ci` and `npm run dev` to try the card in a local demo. Open the address Vite prints. Use Node.js 24 or newer.
 
-The demo uses simulated rooms and a small fictional music catalog. Search for `Neon` to try playback. The source buttons switch between Spotify, TV, idle and local queue. No commands go to your speakers.
+The demo uses simulated rooms and a small fictional music catalog. Use **Album color** to switch between eight covers. With **Dynamic album colors** enabled in the visualizer picker, the controls and visualizer follow the artwork. Search for `Neon` to try playback. The source buttons switch between Spotify, TV, idle and local queue. No commands go to your speakers.
 
 ## Build and test
 
@@ -14,10 +14,14 @@ The six visualizers generate motion from track identity, volume and playback sta
 ## Install manually on Home Assistant OS
 
 1. Set up native Sonos and SpotifyPlus with Spotify Premium. Complete the SpotifyPlus desktop player OAuth2 setup for Sonos transfers. Configure the Spotify Connect app as a muted receiver named `HA Bounce`. Confirm it is muted before testing playback.
-2. Merge the top-level entry in [ha-config/scripts.yaml](ha-config/scripts.yaml) into your scripts and reload scripts. Preserve existing entries. The script expects SpotifyPlus to be available even on the direct Sonos fallback path.
+2. Merge the top-level entry in [ha-config/scripts.yaml](ha-config/scripts.yaml) into your scripts and reload scripts. Preserve existing entries. The script checks the requested URI and device before transferring. SpotifyPlus needs its separate librespot authorization to wake a sleeping bounce receiver.
 3. Copy the built module to `/config/www/spotify-sonos-card.js`. Add `/local/spotify-sonos-card.js?v=1` as a JavaScript module in dashboard resources. Increment `v` when replacing the bundle.
 4. Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual card. Replace the sample entity IDs, labels and Spotify Connect device names. Include every possible group coordinator. For a wall display, put the card alone in a panel view.
 5. To sync visualizers across devices, create an input select with the options `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form` and `particle_dance`. Uncomment `visualizer_select_entity` and set its entity ID. Otherwise the preset is saved in the current browser.
+
+## Music Assistant receiver
+
+If Music Assistant provides a Spotify Connect receiver for the room, set the speaker's optional `spotify_bridge` to its exact name, for example `Living Room | Music Assistant`. This route skips the bounce app and plays directly through that receiver. SpotifyPlus provides the track details and transport. Native Sonos provides group membership and physical volume. Choose the receiver in the Spotify app to share its queue.
 
 ## Checks before household use
 

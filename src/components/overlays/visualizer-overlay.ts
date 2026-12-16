@@ -17,6 +17,7 @@ export function visualizerOverlay(
           html`<button aria-pressed=${id === p.id} @click=${() => select(p.id)}>
             <sonos-visualizer-canvas
               .preset=${p.id}
+              .preview=${true}
               .playing=${true}
               .palette=${palette}
             ></sonos-visualizer-canvas>

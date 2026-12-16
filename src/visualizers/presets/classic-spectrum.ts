@@ -3,6 +3,7 @@ export function classicSpectrum(): VisualizerPlugin {
   const peaks = new Float32Array(32);
   return {
     id: "classic_spectrum",
+    reset: () => peaks.fill(0),
     label: "Classic Spectrum",
     render(ctx, w, h, f) {
       const dx = w / 32,

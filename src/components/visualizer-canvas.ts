@@ -15,6 +15,7 @@ export class VisualizerCanvas extends LitElement {
   preset = "mirrored_bars";
   seed = "";
   playing = false;
+  preview = false;
   volume = 0.5;
   palette = pink;
   private frame = 0;
@@ -66,7 +67,12 @@ export class VisualizerCanvas extends LitElement {
     const ctx = this.ctx;
     if (!ctx || !this.isConnected || document.hidden) return;
     this.frame = requestAnimationFrame(this.draw);
-    if (!this.width || !this.height || now - this.last < 15) return;
+    if (
+      !this.width ||
+      !this.height ||
+      now - this.last < (this.preview ? 49 : 15)
+    )
+      return;
     if (this.track !== this.seed) {
       this.synth = new AudioSynth(this.seed);
       this.track = this.seed;

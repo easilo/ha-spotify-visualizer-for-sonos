@@ -46,6 +46,42 @@ beforeEach(() => {
     },
   };
 });
+it("uses Connect receiver metadata and controls but retains physical Sonos volume", async () => {
+  const bridge = "Living Room | Music Assistant";
+  const cfg = {
+    ...config,
+    speakers: [
+      { ...config.speakers[0], spotify_bridge: bridge },
+      config.speakers[1],
+    ],
+  };
+  hass.states[a]!.attributes.media_title = "Spotify Connect";
+  hass.states[a]!.attributes.media_content_id = "http://receiver/stream";
+  Object.assign(hass.states[config.spotifyplus_entity]!.attributes, {
+    source: bridge,
+    volume_level: 1,
+    media_duration: 301,
+  });
+  const state = playback(hass, cfg, b, time);
+  expect(state).toMatchObject({
+    title: "Track",
+    duration: 301,
+    transport: config.spotifyplus_entity,
+    mode: "spotify_connect",
+    room: { average: 0.5 },
+  });
+  callWS.mockResolvedValueOnce({ response: { mode: "spotify_connect" } });
+  const api = new SpotifyService(hass, cfg);
+  await api.play(b, "spotify:track:x");
+  expect(callWS.mock.calls[0][0].service_data.spotify_bridge).toBe(bridge);
+  await api.add(b, "spotify:track:y");
+  expect(callService.mock.calls[0][2].device_id).toBe(bridge);
+  hass.states[a]!.attributes.source = "TV";
+  expect(playback(hass, cfg, b, time)).toMatchObject({
+    transport: a,
+    mode: "sonos_other",
+  });
+});
 it("validates example config and script mapping", () => {
   validateConfig(config);
   const scripts = parse(readFileSync("ha-config/scripts.yaml", "utf8"));

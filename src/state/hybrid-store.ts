@@ -10,32 +10,47 @@ export function playback(
 ) {
   const room = group(hass, target);
   const speaker = config.speakers.find((s) => s.entity_id === room.coordinator);
-  const entity = hass.states[room.coordinator];
-  const attrs = entity?.attributes ?? {};
+  const sonos = hass.states[room.coordinator];
   const spotify = hass.states[config.spotifyplus_entity];
   const remote = spotify?.attributes;
+  const unavailable =
+    !sonos || ["unknown", "unavailable"].includes(sonos.state);
+  // A Connect receiver feeds a generic HTTP stream into Sonos. The receiver
+  // owns track metadata and transport. Sonos still owns grouping and volume.
+  const viaBridge =
+    !unavailable &&
+    !!speaker?.spotify_bridge &&
+    speaker.spotify_bridge === remote?.source &&
+    ["playing", "paused"].includes(spotify?.state ?? "") &&
+    (!sonos.attributes.source ||
+      sonos.attributes.source === "Music Assistant") &&
+    (sonos.attributes.media_title === "Spotify Connect" ||
+      sonos.state === "idle");
+  const entity = viaBridge ? spotify : sonos;
+  const attrs = entity?.attributes ?? {};
   const playing = entity?.state === "playing";
   const paused = entity?.state === "paused";
-  const unavailable =
-    !entity || ["unknown", "unavailable"].includes(entity.state);
   const idle =
     unavailable ||
     ["idle", "off", "standby"].includes(entity?.state ?? "") ||
     (paused && now - Date.parse(entity?.last_changed ?? "") > 300000);
   const matched =
-    !!speaker &&
-    remote?.source?.trim().toLowerCase() ===
-      speaker.spotify_name.trim().toLowerCase() &&
-    ["playing", "paused"].includes(spotify?.state ?? "");
+    viaBridge ||
+    (!!speaker &&
+      remote?.source?.trim().toLowerCase() ===
+        speaker.spotify_name.trim().toLowerCase() &&
+      ["playing", "paused"].includes(spotify?.state ?? ""));
   const source = attrs.source || "";
   const content = attrs.media_content_id || "";
   const isSpotify =
+    viaBridge ||
     /spotify/i.test(source) ||
     /spotify/i.test(content) ||
     (!source &&
       matched &&
-      !!attrs.media_title &&
-      attrs.media_title === remote?.media_title);
+      (!content ||
+        /^x-rincon-queue:/i.test(content) ||
+        (!!attrs.media_title && attrs.media_title === remote?.media_title)));
   const mode: Mode = idle
     ? "idle"
     : !isSpotify
@@ -56,6 +71,7 @@ export function playback(
   );
   return {
     room,
+    transport: viaBridge ? config.spotifyplus_entity : room.coordinator,
     mode,
     playing,
     unavailable,

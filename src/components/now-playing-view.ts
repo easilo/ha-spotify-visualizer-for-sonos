@@ -103,7 +103,7 @@ export function nowPlayingView(
         <button class="output" @click=${() => a.open("speakers")}>
           ${icon(mdiSpeakerMultiple)}
           <div>
-            Playing on ${p.label}<small
+            ${idle ? "Selected" : "Playing on"} ${p.label}<small
               >${count > 1 ? `Grouped · ${count} rooms` : "Stereo output"}</small
             >
           </div>

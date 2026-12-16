@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import type { Speaker, Hass } from "../../types";
 import type { Playback } from "../../state/hybrid-store";
 export function speakersOverlay(
@@ -15,13 +16,14 @@ export function speakersOverlay(
     const disabled =
       !speaker || ["unavailable", "unknown"].includes(speaker.state);
     const active = room.coordinator === id;
+    const grouped = room.ids.includes(id);
     return html`<div class="room">
       <button
         aria-pressed=${active}
-        ?disabled=${disabled || active}
+        ?disabled=${disabled || grouped}
         @click=${() => select(id)}
       >
-        ${label} ${active ? "· Active" : ""}
+        ${label} ${active ? "· Active" : grouped ? "· Grouped" : ""}
       </button>
       ${active ? nothing : html`<button ?disabled=${disabled} @click=${() => toggle(id)}>${room.ids.includes(id) ? "Unjoin" : "Join"}</button>`}
       <input
@@ -29,7 +31,7 @@ export function speakersOverlay(
         type="range"
         min="0"
         max="100"
-        .value=${String(Math.round((level ?? 0) * 100))}
+        .value=${live(String(Math.round((level ?? 0) * 100)))}
         ?disabled=${disabled || level === undefined}
         @change=${(e: Event) => volume(id, (e.target as HTMLInputElement).valueAsNumber / 100)}
       />

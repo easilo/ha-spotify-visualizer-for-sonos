@@ -4,8 +4,8 @@ import { itemLabel } from "./search-overlay";
 
 export function queueOverlay(
   queue: Queue | undefined,
-  confirm: string | undefined,
-  skip: (position: number, uri: string) => void,
+  confirm: number | undefined,
+  skip: (position: number) => void,
   replace: (uri?: string) => void,
   search: () => void,
 ) {
@@ -23,11 +23,11 @@ export function queueOverlay(
         : queue.items.length
           ? queue.items.map(
               (item, i) =>
-                html` <button class="row" @click=${() => skip(i + 1, item.uri)}>
+                html` <button class="row" @click=${() => skip(i + 1)}>
                     ${i + 1} ${itemLabel(item)}
                   </button>
                   ${
-                    confirm === item.uri
+                    confirm === i + 1
                       ? html`<section>
                           Replace the queue with this track?
                           <button @click=${() => replace(item.uri)}>

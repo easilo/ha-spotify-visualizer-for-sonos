@@ -12,10 +12,23 @@ export const styles = css`
   dialog {
     color: #fbfafe;
     background:
-      radial-gradient(ellipse at top left, var(--accent-glow), transparent 55%),
-      #111018;
+      linear-gradient(
+        135deg,
+        #ffffff16,
+        transparent 35%,
+        #ffffff04 78%,
+        #ffffff0d
+      ),
+      radial-gradient(ellipse at top left, var(--accent-glow), transparent 58%),
+      rgba(12, 12, 23, 0.71);
+    -webkit-backdrop-filter: blur(28px) saturate(150%);
+    backdrop-filter: blur(28px) saturate(150%);
+    box-shadow:
+      inset 0 1px 0 #ffffff26,
+      inset 0 -1px 0 #ffffff08,
+      0 18px 56px #0003;
     font: 500 15px/1.45 var(--primary-font-family, system-ui);
-    border: 1px solid #ffffff17;
+    border: 1px solid #ffffff2b;
     border-radius: 24px;
   }
   ha-card {
@@ -74,8 +87,8 @@ export const styles = css`
   button,
   .badge {
     color: inherit;
-    background: #ffffff09;
-    border: 1px solid #ffffff14;
+    background: linear-gradient(160deg, #ffffff13, #ffffff06);
+    border: 1px solid #ffffff21;
     border-radius: 99px;
     padding: 10px;
     font: inherit;
@@ -176,11 +189,14 @@ export const styles = css`
   .visual {
     display: grid;
     grid-template-rows: auto minmax(150px, 1fr) auto;
-    border: 1px solid #ffffff12;
+    border: 1px solid #ffffff21;
+    background: linear-gradient(155deg, #ffffff0b, #ffffff02), #08081388;
+    box-shadow: inset 0 1px 0 #ffffff0e;
   }
   .screen {
     position: relative;
     margin: 8px 18px;
+    mix-blend-mode: screen;
   }
   .screen sonos-visualizer-canvas {
     position: absolute;

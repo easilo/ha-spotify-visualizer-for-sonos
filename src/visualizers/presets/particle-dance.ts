@@ -3,6 +3,7 @@ export function particleDance(): VisualizerPlugin {
   const radii = new Float32Array(120);
   return {
     id: "particle_dance",
+    reset: () => radii.fill(0),
     label: "Particle Dance",
     render(ctx, w, h, f) {
       ctx.fillStyle = f.palette.secondary;

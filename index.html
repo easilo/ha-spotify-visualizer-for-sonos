@@ -6,7 +6,11 @@
     <title>Spotify Sonos Card · Local demo</title>
     <style>
       body {
-        background: #08080e;
+        background:
+          radial-gradient(ellipse at 12% 14%, #443064, transparent 53%),
+          radial-gradient(ellipse at 95% 78%, #174456, transparent 55%), #08080e;
+        min-height: 100vh;
+        box-sizing: border-box;
         color: #c6c3d9;
         font: 14px system-ui;
         margin: 0 auto;
@@ -23,7 +27,8 @@
       strong {
         margin-right: auto;
       }
-      button {
+      button,
+      select {
         background: #22222f;
         color: inherit;
         border: 1px solid #41414f;
@@ -37,6 +42,10 @@
     <header>
       <strong>Local demo · Simulated speakers</strong><button>Spotify</button
       ><button>TV</button><button>Idle</button><button>Local queue</button>
+      <label
+        >Album color
+        <select id="artwork"></select
+      ></label>
     </header>
     <spotify-sonos-card></spotify-sonos-card>
     <script type="module" src="/demo.ts"></script>

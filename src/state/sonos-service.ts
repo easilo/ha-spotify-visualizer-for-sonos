@@ -17,12 +17,16 @@ export function group(hass: Hass, target: string) {
     levels.reduce((total, m) => total + m.level, 0) / (levels.length || 1);
   return { coordinator, ids, levels, average };
 }
-export function spotifyName(hass: Hass, config: CardConfig, target: string) {
+export function coordinatorRoom(
+  hass: Hass,
+  config: CardConfig,
+  target: string,
+) {
   const { coordinator } = group(hass, target);
   const room = config.speakers.find((s) => s.entity_id === coordinator);
   if (!room)
     throw Error(`Add the group coordinator ${coordinator} to speakers.`);
-  return room.spotify_name;
+  return room;
 }
 export function command(
   hass: Hass,

@@ -7,22 +7,28 @@ import example from "./ha-config/example-card.yaml?raw";
 const card = document.querySelector<SpotifySonosCard>("spotify-sonos-card")!;
 const config: CardConfig = parse(example);
 const songs = [
-  "Neon Tides",
-  "Lunar Arcade",
-  "Soft Focus",
-  "Sunroom",
-  "Satellite",
-  "Afterimage",
-  "Daybreak",
-  "Northbound",
-].map((name, i) => {
-  const art = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
- <defs><linearGradient id="sky" x2="0.3" y2="1"><stop stop-color="#1c123d"/><stop offset=".7" stop-color="#ff4785"/><stop offset="1" stop-color="#ffaf72"/></linearGradient></defs>
+  ["Neon Tides", "Rose", 338],
+  ["Lunar Arcade", "Cyan", 183],
+  ["Soft Focus", "Violet", 266],
+  ["Sunroom", "Amber", 35],
+  ["Satellite", "Blue", 215],
+  ["Afterimage", "Mint", 152],
+  ["Daybreak", "Coral", 9],
+  ["Northbound", "Lime", 85],
+] as const;
+const artwork = document.querySelector<HTMLSelectElement>("#artwork")!;
+const catalog = songs.map(([name, color, hue], i) => {
+  const option = document.createElement("option");
+  option.textContent = color;
+  option.value = String(i);
+  artwork.append(option);
+  const art = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300">
+ <defs><linearGradient id="sky" x2="0.3" y2="1"><stop stop-color="hsl(${hue},60%,14%)"/><stop offset=".7" stop-color="hsl(${hue},95%,57%)"/><stop offset="1" stop-color="hsl(${hue},91%,74%)"/></linearGradient></defs>
  <rect width="300" height="300" fill="url(#sky)"/>
- <circle cx="150" cy="132" r="76" fill="#ffde94"/>
- <path d="M0 190L72 144L119 181L196 127L255 166L300 140V300H0" fill="#492359"/>
- <path d="M0 155L90 207L222 170L300 201V300H0" fill="#170f33"/>
- ${Array.from({ length: 14 }, (_, j) => `<path d="M${88 - j * 5} ${207 + j * 7}h${124 + j * 10}" stroke="#ff6196" opacity="${0.72 - j * 0.05}"/>`).join("")}
+ <circle cx="${104 + i * 13}" cy="132" r="76" fill="hsl(${hue},92%,85%)"/>
+ <path d="M0 190L72 144L119 181L196 127L255 166L300 140V300H0" fill="hsl(${hue},55%,26%)"/>
+ <path d="M0 155L90 207L222 170L300 201V300H0" fill="hsl(${hue},55%,10%)"/>
+ ${Array.from({ length: 14 }, (_, j) => `<path d="M${88 - j * 5} ${207 + j * 7}h${124 + j * 10}" stroke="hsl(${hue},96%,68%)" opacity="${0.72 - j * 0.05}"/>`).join("")}
  </svg>`;
   return {
     name,
@@ -32,7 +38,12 @@ const songs = [
   };
 });
 let index = 0;
-let queue = songs.slice(1);
+let queue = catalog.slice(1);
+artwork.onchange = () => {
+  index = Number(artwork.value);
+  queue = [...catalog.slice(index + 1), ...catalog.slice(0, index)];
+  show();
+};
 let active = config.default_speaker;
 const states: Hass["states"] = {};
 for (const speaker of config.speakers)
@@ -41,7 +52,8 @@ for (const speaker of config.speakers)
     attributes: { volume_level: 0.4, group_members: [speaker.entity_id] },
   };
 function show(mode = "Spotify") {
-  const song = songs[index];
+  artwork.value = String(index);
+  const song = catalog[index];
   const player = states[active]!;
   player.state = mode === "Idle" ? "idle" : "playing";
   Object.assign(player.attributes, {
@@ -72,7 +84,7 @@ function members(ids: string[]) {
 function play(uri: unknown) {
   index = Math.max(
     0,
-    songs.findIndex((s) => s.uri === uri),
+    catalog.findIndex((s) => s.uri === uri),
   );
   show();
 }
@@ -81,7 +93,7 @@ const hass: Hass = {
   async callService(domain, action, data) {
     if (domain === "spotifyplus") {
       if (action === "add_player_queue_items")
-        queue.push(songs.find((s) => s.uri === data.uris)!);
+        queue.push(catalog.find((s) => s.uri === data.uris)!);
       else {
         active = config.speakers.find(
           (s) => s.spotify_name === data.device_id,
@@ -105,7 +117,7 @@ const hass: Hass = {
         play(queue.shift()?.uri);
         break;
       case "media_previous_track":
-        play(songs[(index + songs.length - 1) % songs.length].uri);
+        play(catalog[(index + catalog.length - 1) % catalog.length].uri);
         break;
       case "media_seek":
         attrs.media_position = Number(data.seek_position);
@@ -141,9 +153,9 @@ const hass: Hass = {
     }
     const result =
       service === "get_player_queue_info"
-        ? { currently_playing: songs[index], queue }
+        ? { currently_playing: catalog[index], queue }
         : {
-            items: songs.filter((s) =>
+            items: catalog.filter((s) =>
               s.name
                 .toLowerCase()
                 .includes(String(data.criteria).toLowerCase()),
