@@ -1,7 +1,6 @@
 export interface Speaker {
   entity_id: string;
   spotify_name: string;
-  spotify_bridge?: string;
   label: string;
 }
 export interface CardConfig {
@@ -68,6 +67,7 @@ export interface Entity {
     media_position?: number;
     media_position_updated_at?: string;
     entity_picture?: string;
+    sp_nowplaying_image_url?: string;
     shuffle?: boolean;
     repeat?: string;
   };

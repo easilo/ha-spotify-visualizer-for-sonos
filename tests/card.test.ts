@@ -189,3 +189,34 @@ it("returns the pink palette on a tainted canvas", async () => {
   expect(await extractPalette("/api/media_player_proxy/test")).toEqual(pink);
   expect(getImageData).toHaveBeenCalled();
 });
+it("updates both the card and canvas when a new song reuses the same artwork URL", async () => {
+  vi.stubGlobal(
+    "Image",
+    class {
+      async decode() {}
+    },
+  );
+  let data = new Uint8ClampedArray([255, 0, 0, 255]);
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data }),
+  } as unknown as CanvasRenderingContext2D);
+  const attrs = hass.states[id]!.attributes;
+  attrs.entity_picture = "/api/media_player_proxy/media_player.den?token=test";
+  for (const [title, hue] of [
+    ["Red", "0"],
+    ["Blue", "240"],
+  ]) {
+    attrs.media_title = title;
+    card.hass = { ...hass };
+    await vi.advanceTimersByTimeAsync(1);
+    const expected = `hsl(${hue} 88% 52%)`;
+    expect(root.querySelector("ha-card")!.getAttribute("style")).toContain(
+      "--accent-primary:" + expected,
+    );
+    expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+      palette: { primary: expected },
+    });
+    data = new Uint8ClampedArray([0, 0, 255, 255]);
+  }
+});

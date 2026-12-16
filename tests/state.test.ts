@@ -46,41 +46,18 @@ beforeEach(() => {
     },
   };
 });
-it("uses Connect receiver metadata and controls but retains physical Sonos volume", async () => {
-  const bridge = "Living Room | Music Assistant";
-  const cfg = {
-    ...config,
-    speakers: [
-      { ...config.speakers[0], spotify_bridge: bridge },
-      config.speakers[1],
-    ],
-  };
-  hass.states[a]!.attributes.media_title = "Spotify Connect";
-  hass.states[a]!.attributes.media_content_id = "http://receiver/stream";
-  Object.assign(hass.states[config.spotifyplus_entity]!.attributes, {
-    source: bridge,
-    volume_level: 1,
-    media_duration: 301,
-  });
-  const state = playback(hass, cfg, b, time);
-  expect(state).toMatchObject({
-    title: "Track",
-    duration: 301,
-    transport: config.spotifyplus_entity,
-    mode: "spotify_connect",
-    room: { average: 0.5 },
-  });
-  callWS.mockResolvedValueOnce({ response: { mode: "spotify_connect" } });
-  const api = new SpotifyService(hass, cfg);
-  await api.play(b, "spotify:track:x");
-  expect(callWS.mock.calls[0][0].service_data.spotify_bridge).toBe(bridge);
-  await api.add(b, "spotify:track:y");
-  expect(callService.mock.calls[0][2].device_id).toBe(bridge);
-  hass.states[a]!.attributes.source = "TV";
-  expect(playback(hass, cfg, b, time)).toMatchObject({
-    transport: a,
-    mode: "sonos_other",
-  });
+it("refreshes proxy artwork when Sonos reuses a stream URL across tracks", () => {
+  const attrs = hass.states[a]!.attributes;
+  attrs.entity_picture =
+    "/api/media_player_proxy/media_player.den?token=fixture";
+  attrs.media_title = "First";
+  const first = playback(hass, config, b, time);
+  attrs.media_title = "Second";
+  const second = playback(hass, config, b, time);
+  expect(second.art).not.toBe(first.art);
+  expect(second.art).toContain("?token=fixture&track=");
+  expect(second.transport).toBe(a);
+  expect(playback(hass, config, b, time + 1000).art).toBe(second.art);
 });
 it("validates example config and script mapping", () => {
   validateConfig(config);
@@ -182,6 +159,9 @@ it("routes playback and transfers through the configured coordinator", async () 
         bounce_device_name: "HA Bounce",
       }),
     }),
+  );
+  expect(callWS.mock.calls[0][0].service_data).not.toHaveProperty(
+    "spotify_bridge",
   );
   await api.transfer(b);
   expect(callService).toHaveBeenCalledWith(

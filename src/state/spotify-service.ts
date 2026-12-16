@@ -85,7 +85,6 @@ export class SpotifyService {
       {
         spotifyplus_entity: this.config.spotifyplus_entity,
         target_sonos_name: room.spotify_name,
-        ...(room.spotify_bridge ? { spotify_bridge: room.spotify_bridge } : {}),
         bounce_device_name: this.config.bounce_device_name || "HA Bounce",
         uri,
       },
@@ -101,19 +100,16 @@ export class SpotifyService {
     const room = coordinatorRoom(this.hass, this.config, target);
     return this.hass.callService("spotifyplus", "player_transfer_playback", {
       entity_id: this.config.spotifyplus_entity,
-      device_id: room.spotify_bridge || room.spotify_name,
+      device_id: room.spotify_name,
       play: true,
-      force_activate_device: !room.spotify_bridge,
+      force_activate_device: true,
     });
   }
   async add(target: string, uri: string) {
     const room = coordinatorRoom(this.hass, this.config, target);
-    const source =
-      this.hass.states[this.config.spotifyplus_entity]?.attributes.source;
     return this.hass.callService("spotifyplus", "add_player_queue_items", {
       entity_id: this.config.spotifyplus_entity,
-      device_id:
-        source === room.spotify_bridge && source ? source : room.spotify_name,
+      device_id: room.spotify_name,
       uris: uri,
     });
   }

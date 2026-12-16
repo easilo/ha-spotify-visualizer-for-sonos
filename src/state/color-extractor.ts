@@ -7,8 +7,12 @@ export const pink: VisualizerPalette = {
   surface: "#0d0d16",
 };
 export function scorePalette(pixels: Uint8ClampedArray): VisualizerPalette {
-  let score = 0,
-    palette = pink;
+  // Accumulate neighboring hues so one bright logo cannot overpower the cover.
+  const bins = Array.from({ length: 24 }, () => ({
+    weight: 0,
+    hue: 0,
+    light: 0,
+  }));
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] < 128) continue;
     const r = pixels[i] / 255,
@@ -21,8 +25,6 @@ export function scorePalette(pixels: Uint8ClampedArray): VisualizerPalette {
     if (delta < 0.12) continue;
     const s = delta / (1 - Math.abs(2 * l - 1));
     const weight = s * (0.2126 * r + 0.7152 * g + 0.0722 * b);
-    if (weight <= score) continue;
-    score = weight;
     const hue = Math.round(
       (360 +
         60 *
@@ -33,15 +35,24 @@ export function scorePalette(pixels: Uint8ClampedArray): VisualizerPalette {
               : (r - g) / delta + 4)) %
         360,
     );
-    const light = Math.max(52, Math.min(68, Math.round(l * 100)));
-    palette = {
-      primary: `hsl(${hue} 88% ${light}%)`,
-      secondary: `hsl(${hue + 26} 98% 68%)`,
-      glow: `hsl(${hue} 96% 56% / .32)`,
-      surface: pink.surface,
-    };
+    const bin = bins[Math.round(hue / 15) % bins.length];
+    bin.weight += weight;
+    bin.hue += (hue > 352 ? hue - 360 : hue) * weight;
+    bin.light += l * weight;
   }
-  return palette;
+  const best = bins.reduce((a, b) => (a.weight >= b.weight ? a : b));
+  if (!best.weight) return pink;
+  const hue = (Math.round(best.hue / best.weight) + 360) % 360;
+  const light = Math.max(
+    52,
+    Math.min(68, Math.round((100 * best.light) / best.weight)),
+  );
+  return {
+    primary: `hsl(${hue} 88% ${light}%)`,
+    secondary: `hsl(${(hue + 26) % 360} 98% 68%)`,
+    glow: `hsl(${hue} 96% 56% / .32)`,
+    surface: pink.surface,
+  };
 }
 export async function extractPalette(src: string) {
   try {

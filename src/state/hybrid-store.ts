@@ -15,18 +15,7 @@ export function playback(
   const remote = spotify?.attributes;
   const unavailable =
     !sonos || ["unknown", "unavailable"].includes(sonos.state);
-  // A Connect receiver feeds a generic HTTP stream into Sonos. The receiver
-  // owns track metadata and transport. Sonos still owns grouping and volume.
-  const viaBridge =
-    !unavailable &&
-    !!speaker?.spotify_bridge &&
-    speaker.spotify_bridge === remote?.source &&
-    ["playing", "paused"].includes(spotify?.state ?? "") &&
-    (!sonos.attributes.source ||
-      sonos.attributes.source === "Music Assistant") &&
-    (sonos.attributes.media_title === "Spotify Connect" ||
-      sonos.state === "idle");
-  const entity = viaBridge ? spotify : sonos;
+  const entity = sonos;
   const attrs = entity?.attributes ?? {};
   const playing = entity?.state === "playing";
   const paused = entity?.state === "paused";
@@ -35,15 +24,13 @@ export function playback(
     ["idle", "off", "standby"].includes(entity?.state ?? "") ||
     (paused && now - Date.parse(entity?.last_changed ?? "") > 300000);
   const matched =
-    viaBridge ||
-    (!!speaker &&
-      remote?.source?.trim().toLowerCase() ===
-        speaker.spotify_name.trim().toLowerCase() &&
-      ["playing", "paused"].includes(spotify?.state ?? ""));
+    !!speaker &&
+    remote?.source?.trim().toLowerCase() ===
+      speaker.spotify_name.trim().toLowerCase() &&
+    ["playing", "paused"].includes(spotify?.state ?? "");
   const source = attrs.source || "";
   const content = attrs.media_content_id || "";
   const isSpotify =
-    viaBridge ||
     /spotify/i.test(source) ||
     /spotify/i.test(content) ||
     (!source &&
@@ -69,9 +56,30 @@ export function playback(
     duration,
     Math.max(0, (attrs.media_position ?? 0) + elapsed),
   );
+  // A Sonos stream can keep the same proxy URL and content ID across tracks.
+  // Keep stale SpotifyPlus metadata out of the art while its poll catches up.
+  const sameTrack =
+    !attrs.media_title || attrs.media_title === metadata?.media_title;
+  const art =
+    attrs.entity_picture ||
+    (sameTrack
+      ? metadata?.entity_picture || metadata?.sp_nowplaying_image_url
+      : undefined);
+  const seed = [
+    content,
+    attrs.media_title || metadata?.media_title,
+    attrs.media_artist,
+    attrs.media_album_name,
+  ].join("|");
+  let artKey = 0;
+  for (let i = 0; i < seed.length; i++)
+    artKey = (Math.imul(31, artKey) + seed.charCodeAt(i)) >>> 0;
+  const versionedArt = art?.startsWith("/api/media_player_proxy/")
+    ? art + (art.includes("?") ? "&" : "?") + "track=" + artKey.toString(36)
+    : art;
   return {
     room,
-    transport: viaBridge ? config.spotifyplus_entity : room.coordinator,
+    transport: room.coordinator,
     mode,
     playing,
     unavailable,
@@ -86,8 +94,9 @@ export function playback(
     ]
       .filter(Boolean)
       .join(" · "),
-    art: attrs.entity_picture || metadata?.entity_picture,
-    seed: content || attrs.media_title || "",
+    art: versionedArt,
+    alternateArt: sameTrack ? metadata?.sp_nowplaying_image_url : undefined,
+    seed,
     shuffle: attrs.shuffle ?? metadata?.shuffle ?? false,
     repeat: attrs.repeat ?? metadata?.repeat ?? "off",
   };

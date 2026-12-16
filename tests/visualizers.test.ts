@@ -43,3 +43,13 @@ it("skips transparent and gray pixels and clamps lightness", () => {
     "hsl(240 88% 52%)",
   );
 });
+it("chooses the dominant album hue over a single bright highlight", () => {
+  const pixels = new Uint8ClampedArray([
+    ...Array(30).fill([0, 0, 230, 255]).flat(),
+    255,
+    255,
+    0,
+    255,
+  ]);
+  expect(scorePalette(pixels).primary).toBe("hsl(240 88% 52%)");
+});

@@ -17,17 +17,13 @@ spotify_play_on_sonos:
     shuffle:
       description: "Optional shuffle state for context playback"
       default: false
-    spotify_bridge:
-      description: "Optional Spotify Connect receiver already routed to this Sonos room"
-      example: "Living Room | Music Assistant"
   sequence:
     - variables:
-        bridge: "{{ spotify_bridge | default('', true) }}"
-        destination: "{{ bridge or target_sonos_name }}"
+        destination: "{{ target_sonos_name }}"
         active_source: "{{ state_attr(spotifyplus_entity, 'source') | default('', true) }}"
         direct: >-
-          {{ bridge != '' or (states(spotifyplus_entity) in ['playing', 'paused']
-             and active_source | lower == destination | lower) }}
+          {{ states(spotifyplus_entity) in ['playing', 'paused']
+             and active_source | lower == destination | lower }}
         receiver: "{{ destination if direct else bounce_device_name | default('HA Bounce', true) }}"
         is_track: "{{ uri.startswith('spotify:track:') }}"
         use_shuffle: "{{ shuffle | default(false) | bool(false) }}"
@@ -85,10 +81,6 @@ spotify_play_on_sonos:
                          and state.is_playing | default(false)
                          and media is mapping and media.uri | default('') == uri }}
               until: "{{ verified or repeat.index >= 3 }}"
-          - if: "{{ not verified and bridge != '' }}"
-            then:
-              - stop: "Spotify Connect receiver did not start the requested media"
-                error: true
           - if: "{{ not verified }}"
             then:
               - action: "{{ 'spotifyplus.player_media_play_tracks' if is_track else 'spotifyplus.player_media_play_context' }}"

@@ -19,9 +19,9 @@ The six visualizers generate motion from track identity, volume and playback sta
 4. Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual card. Replace the sample entity IDs, labels and Spotify Connect device names. Include every possible group coordinator. For a wall display, put the card alone in a panel view.
 5. To sync visualizers across devices, create an input select with the options `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form` and `particle_dance`. Uncomment `visualizer_select_entity` and set its entity ID. Otherwise the preset is saved in the current browser.
 
-## Music Assistant receiver
+## SpotifyPlus handoff
 
-If Music Assistant provides a Spotify Connect receiver for the room, set the speaker's optional `spotify_bridge` to its exact name, for example `Living Room | Music Assistant`. This route skips the bounce app and plays directly through that receiver. SpotifyPlus provides the track details and transport. Native Sonos provides group membership and physical volume. Choose the receiver in the Spotify app to share its queue.
+Use the [Desktop Player authorization guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-desktop-player-authentication-configuration) for Sonos and the [librespot setup guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-connect-addon-librespot-support) for unattended receiver activation. Keep credentials outside the repository. A cold start first verifies the requested media on the muted receiver, then transfers to the Sonos coordinator and checks live playback. An existing native session skips the receiver. Failed verification triggers the local queue fallback.
 
 ## Checks before household use
 

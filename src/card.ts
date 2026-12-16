@@ -109,17 +109,24 @@ export class SpotifySonosCard extends LitElement {
   }
   private updateArt(p: Playback) {
     if (p.art || p.mode !== "idle") this.art = p.art;
-    const key = this.locked ? "" : (this.art ?? "");
+    const src = this.art;
+    const alternate = p.alternateArt;
+    const key =
+      this.locked || !src ? "" : JSON.stringify([src, alternate, p.seed]);
     if (key === this.colorKey) return;
     this.colorKey = key;
-    if (!key) this.palette = pink;
-    if (key)
-      void extractPalette(key).then((palette) => {
-        if (this.colorKey === key) {
-          this.palette = palette;
-          this.requestUpdate();
-        }
-      });
+    if (!key || !src) {
+      this.palette = pink;
+      return;
+    }
+    void extractPalette(src).then(async (palette) => {
+      if (this.colorKey !== key) return;
+      if (palette === pink && alternate && alternate !== src)
+        palette = await extractPalette(alternate);
+      if (this.colorKey !== key) return;
+      this.palette = palette;
+      this.requestUpdate();
+    });
   }
   private fail(error: unknown) {
     this.error =
