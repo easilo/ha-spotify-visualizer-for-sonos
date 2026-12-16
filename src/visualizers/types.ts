@@ -1,7 +1,10 @@
 export interface VisualizerPalette {
-  primary: string; // e.g., "#ff2d87" (locked pink or extracted vibrant)
+  primary: string; // extracted dominant album accent
   secondary: string; // complementary/shifted hue for gradients
-  glow: string; // rgba glow tint
+  glow: string; // translucent glow tint
+  glowSecondary?: string; // secondary ambient card glow
+  tint?: string; // deep dark card glass tint derived from album art
+  border?: string; // subtle album-tinted card border
   surface: string; // dark canvas backdrop
 }
 

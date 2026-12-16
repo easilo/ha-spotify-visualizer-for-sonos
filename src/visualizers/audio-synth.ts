@@ -1,44 +1,130 @@
+import type { TrackAudioFeatures } from "../state/audio-features";
 import type { VisualizerFrame, VisualizerPalette } from "./types";
+
+export interface AudioSynthOptions {
+  features?: TrackAudioFeatures | null;
+  muted?: boolean;
+  position?: number;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
 
 export class AudioSynth {
   private phase: number;
-  private bpm: number;
+  private baseBpm: number;
   private energy = 0;
   private bands = new Float32Array(64);
   private time = 0;
+  private beatTime = 0;
+  private lastPosition?: number;
+
   constructor(seed: string) {
     let hash = 2166136261;
     for (const c of seed)
       hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0;
-    this.bpm = 92 + (hash % 43);
+    this.baseBpm = 92 + (hash % 43);
     this.phase = (hash % 628) / 100;
   }
+
   next(
     delta: number,
     isPlaying: boolean,
     volume: number,
     palette: VisualizerPalette,
+    options?: AudioSynthOptions,
   ): VisualizerFrame {
     const dt = Math.min(0.05, Math.max(0, delta));
     const t = (this.time += dt);
-    const beat = isPlaying ? Math.exp(-6 * (((t * this.bpm) / 60) % 1)) : 0;
+
+    const features = options?.features ?? null;
+    const muted = options?.muted ?? false;
+    const silentTrack =
+      features != null && features.energy < 0.03 && features.loudness < -35;
+    const silent = isPlaying && (muted || volume <= 0 || silentTrack);
+
+    const bpm = features ? clamp(features.tempo, 55, 200) : this.baseBpm;
+
+    if (isPlaying) {
+      this.beatTime += dt;
+      if (
+        typeof options?.position === "number" &&
+        Number.isFinite(options.position) &&
+        options.position >= 0
+      ) {
+        if (this.lastPosition === undefined) {
+          this.beatTime = options.position;
+          this.lastPosition = options.position;
+        } else if (options.position !== this.lastPosition) {
+          this.lastPosition = options.position;
+          if (Math.abs(options.position - this.beatTime) > 1.5) {
+            this.beatTime = options.position;
+          }
+        }
+      }
+    }
+
+    const beatPhase = ((((this.beatTime * bpm) / 60) % 1) + 1) % 1;
+    const beat = isPlaying && !silent ? Math.exp(-6 * beatPhase) : 0;
+
+    let energy = 0;
+    let danceability = 0;
+    let acousticness = 0;
+    let speechiness = 0;
+    let envelope = 0;
+    let electronic = 0;
+    let kickGain = 0;
+
+    if (features != null) {
+      energy = clamp(features.energy, 0, 1);
+      danceability = clamp(features.danceability, 0, 1);
+      acousticness = clamp(features.acousticness, 0, 1);
+      speechiness = clamp(features.speechiness, 0, 1);
+      const loudNorm = clamp((features.loudness + 32) / 32, 0, 1);
+      const intensity = 0.55 * energy + 0.45 * loudNorm;
+      envelope =
+        (0.22 + 0.78 * intensity) * (0.8 + 0.2 * clamp(volume, 0, 1));
+      electronic = (1 - acousticness) * energy;
+      kickGain = 0.25 + 0.55 * danceability * (0.4 + 0.6 * energy);
+    }
+
     let sum = 0;
     for (let i = 0; i < 64; i++) {
       const x = i / 63;
-      const waves =
-        0.46 +
-        0.2 * Math.sin(x * 13 + t * 3 + this.phase) +
-        0.16 * Math.sin(x * 31 - t * 4) +
-        0.12 * Math.sin(x * 69 + t * 6 + this.phase);
-      const target = isPlaying
-        ? Math.min(
+      let target: number;
+      if (!isPlaying) {
+        target = 0.08 + 0.018 * Math.sin(2 * t + x * 9);
+      } else if (silent) {
+        target = 0.005;
+      } else {
+        const waves =
+          0.46 +
+          0.2 * Math.sin(x * 13 + t * 3 + this.phase) +
+          0.16 * Math.sin(x * 31 - t * 4) +
+          0.12 * Math.sin(x * 69 + t * 6 + this.phase);
+        if (features == null) {
+          target = Math.min(
             1,
             Math.max(
               0.02,
               (waves + 0.5 * beat * (1 - x) ** 4) * (0.8 + 0.2 * volume),
             ),
-          )
-        : 0.08 + 0.018 * Math.sin(2 * t + x * 9);
+          );
+        } else {
+          const kick = kickGain * beat * (1 - x) ** 4;
+          const tilt = clamp(
+            1 +
+              acousticness * 0.22 * Math.exp(-(((x - 0.26) / 0.22) ** 2)) -
+              acousticness * 0.38 * x * x +
+              speechiness * 0.45 * Math.exp(-(((x - 0.4) / 0.16) ** 2)) +
+              electronic * (0.28 * (1 - x) ** 3 + 0.3 * x ** 2.5),
+            0.35,
+            1.65,
+          );
+          target = clamp((waves * tilt + kick) * envelope, 0.02, 1);
+        }
+      }
       const difference = target - this.bands[i];
       this.bands[i] +=
         difference * (1 - Math.pow(difference > 0 ? 0.65 : 0.88, dt * 60));

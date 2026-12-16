@@ -19,19 +19,31 @@ export const styles = css`
         #ffffff04 78%,
         #ffffff0d
       ),
-      radial-gradient(ellipse at top left, var(--accent-glow), transparent 58%),
-      rgba(12, 12, 23, 0.71);
+      radial-gradient(ellipse at top left, var(--accent-glow), transparent 64%),
+      radial-gradient(
+        ellipse at bottom right,
+        var(--accent-glow-secondary, transparent),
+        transparent 68%
+      ),
+      var(--accent-tint, rgba(12, 12, 23, 0.8));
     -webkit-backdrop-filter: blur(28px) saturate(150%);
     backdrop-filter: blur(28px) saturate(150%);
     box-shadow:
       inset 0 1px 0 #ffffff26,
       inset 0 -1px 0 #ffffff08,
-      0 18px 56px #0003;
+      0 18px 56px #0004,
+      0 0 40px -12px var(--accent-glow);
     font: 500 15px/1.45 var(--primary-font-family, system-ui);
-    border: 1px solid #ffffff2b;
+    border: 1px solid var(--accent-border, #ffffff2b);
     border-radius: 24px;
+    transition:
+      border-color 0.35s ease,
+      box-shadow 0.35s ease;
   }
   ha-card {
+    --ha-card-background: transparent;
+    --ha-card-border-color: var(--accent-border, #ffffff2b);
+    --ha-card-box-shadow: none;
     display: block;
     padding: clamp(16px, 3cqw, 36px);
     overflow: hidden;
@@ -75,8 +87,8 @@ export const styles = css`
   .row,
   .filters,
   nav,
-  label,
-  .controls,
+  .volume,
+  .room-volume,
   footer,
   .progress,
   .room {
@@ -102,12 +114,13 @@ export const styles = css`
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    border-color: var(--accent-border, #ffffff21);
   }
   button {
     cursor: pointer;
     justify-content: center;
     min-height: 42px;
-    transition: background 0.16s;
+    transition: background 0.16s, border-color 0.25s;
   }
   button:hover:enabled {
     background: #ffffff1a;
@@ -151,6 +164,9 @@ export const styles = css`
     aspect-ratio: 1;
     isolation: isolate;
   }
+  .cover {
+    box-shadow: 0 12px 32px -6px var(--accent-glow);
+  }
   .cover svg {
     width: 28%;
     height: 28%;
@@ -189,8 +205,11 @@ export const styles = css`
   .visual {
     display: grid;
     grid-template-rows: auto minmax(150px, 1fr) auto;
-    border: 1px solid #ffffff21;
-    background: linear-gradient(155deg, #ffffff0b, #ffffff02), #08081388;
+    border: 1px solid var(--accent-border, #ffffff21);
+    background:
+      linear-gradient(155deg, #ffffff0b, #ffffff02),
+      radial-gradient(ellipse at top right, var(--accent-glow-secondary, transparent), transparent 65%),
+      #08081399;
     box-shadow: inset 0 1px 0 #ffffff0e;
   }
   .screen {
@@ -242,11 +261,15 @@ export const styles = css`
     margin: 0;
   }
   .controls {
-    position: relative;
-    justify-content: center;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
     margin: 14px 0;
   }
   nav {
+    grid-column: 2;
+    justify-self: center;
     gap: clamp(2px, 1.6cqw, 20px);
   }
   nav button {
@@ -273,10 +296,31 @@ export const styles = css`
     width: 32px;
     height: 32px;
   }
-  label {
-    position: absolute;
-    right: 0;
-    width: 21%;
+  .volume {
+    grid-column: 3;
+    justify-self: end;
+    width: min(100%, 260px);
+    gap: 6px;
+  }
+  .volume > svg {
+    width: 18px;
+    height: 18px;
+    color: #b9b7c9;
+  }
+  .vol-step {
+    min-height: 32px;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    flex: none;
+  }
+  .vol-step svg {
+    width: 16px;
+    height: 16px;
+  }
+  .room-volume {
+    width: 100%;
+    gap: 8px;
   }
   footer {
     border-top: 1px solid #ffffff12;
@@ -356,14 +400,13 @@ export const styles = css`
   .room {
     flex-wrap: wrap;
   }
-  .room button:first-child {
+  .room > button:first-child {
     margin-right: auto;
   }
   .previews {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-    margin-top: 20px;
   }
   .previews button {
     border-radius: 14px;
@@ -399,12 +442,12 @@ export const styles = css`
       grid-template-rows: auto 180px auto;
     }
     .controls {
+      display: flex;
       flex-direction: column;
       gap: 16px;
     }
-    label {
-      position: static;
-      width: min(90%, 340px);
+    .volume {
+      width: min(100%, 340px);
     }
     .edge,
     .output {

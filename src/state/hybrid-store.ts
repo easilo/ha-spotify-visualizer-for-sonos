@@ -1,4 +1,5 @@
 import type { Hass, CardConfig, Mode } from "../types";
+import { extractSpotifyTrackId } from "./audio-features";
 import { group } from "./sonos-service";
 
 export function playback(
@@ -59,7 +60,17 @@ export function playback(
   // A Sonos stream can keep the same proxy URL and content ID across tracks.
   // Keep stale SpotifyPlus metadata out of the art while its poll catches up.
   const sameTrack =
-    !attrs.media_title || attrs.media_title === metadata?.media_title;
+    !attrs.media_title ||
+    attrs.media_title.trim().toLowerCase() ===
+      metadata?.media_title?.trim().toLowerCase();
+  const trackId =
+    mode === "idle" || mode === "sonos_other"
+      ? undefined
+      : extractSpotifyTrackId(
+          attrs.media_content_id,
+          sameTrack ? metadata?.sp_track_uri_origin : undefined,
+          sameTrack ? metadata?.media_content_id : undefined,
+        );
   const art =
     attrs.entity_picture ||
     (sameTrack
@@ -74,15 +85,28 @@ export function playback(
   let artKey = 0;
   for (let i = 0; i < seed.length; i++)
     artKey = (Math.imul(31, artKey) + seed.charCodeAt(i)) >>> 0;
-  const versionedArt = art?.startsWith("/api/media_player_proxy/")
-    ? art + (art.includes("?") ? "&" : "?") + "track=" + artKey.toString(36)
-    : art;
+  const versionProxy = (url?: string) =>
+    url?.startsWith("/api/media_player_proxy/")
+      ? url + (url.includes("?") ? "&" : "?") + "track=" + artKey.toString(36)
+      : url;
+  const versionedArt = versionProxy(art);
+  const artCandidates = Array.from(
+    new Set(
+      [
+        versionedArt,
+        sameTrack ? versionProxy(metadata?.entity_picture) : undefined,
+        sameTrack ? metadata?.sp_nowplaying_image_url : undefined,
+      ].filter((url): url is string => !!url),
+    ),
+  );
   return {
     room,
     transport: room.coordinator,
     mode,
     playing,
+    muted: room.muted,
     unavailable,
+    trackId,
     duration,
     position,
     source: source || "Audio",
@@ -96,6 +120,7 @@ export function playback(
       .join(" · "),
     art: versionedArt,
     alternateArt: sameTrack ? metadata?.sp_nowplaying_image_url : undefined,
+    artCandidates,
     seed,
     shuffle: attrs.shuffle ?? metadata?.shuffle ?? false,
     repeat: attrs.repeat ?? metadata?.repeat ?? "off",

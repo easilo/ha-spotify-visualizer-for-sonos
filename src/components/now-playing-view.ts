@@ -14,8 +14,11 @@ import {
   mdiRepeat,
   mdiRepeatOnce,
   mdiVolumeHigh,
+  mdiMinus,
+  mdiPlus,
 } from "@mdi/js";
 import type { Playback } from "../state/hybrid-store";
+import type { TrackAudioFeatures } from "../state/audio-features";
 import type { VisualizerPalette } from "../visualizers/types";
 import { idleView } from "./idle-view";
 import { icon } from "./icons";
@@ -26,7 +29,10 @@ interface Actions {
   command: (service: string, data?: Record<string, unknown>) => void;
   seek: (position: number, commit: boolean) => void;
   volume: (value: number) => void;
+  stepVolume: (delta: number) => void;
+  artLoaded?: (image: HTMLImageElement) => void;
 }
+const VOLUME_STEP = 0.05;
 const clock = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
@@ -38,6 +44,7 @@ export function nowPlayingView(
   a: Actions,
   seek?: number,
   volume?: number,
+  features: TrackAudioFeatures | null = null,
 ) {
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
@@ -55,7 +62,10 @@ export function nowPlayingView(
   const repeat =
     p.repeat === "off" ? "all" : p.repeat === "all" ? "one" : "off";
   const value = volume ?? p.room.average;
+  const effectiveVolume = volume ?? (p.room.levels.length ? p.room.average : 0.5);
+  const muted = p.muted || (volume !== undefined && volume <= 0);
   const position = seek ?? p.position;
+  const volumeDisabled = !p.room.levels.length;
   return html` <header>
       <h2>${idle ? "Ready to play" : "Now playing"}</h2>
       <button aria-label="Search Spotify" @click=${() => a.open("search")}>
@@ -78,7 +88,15 @@ export function nowPlayingView(
           ? idleView(art, () => a.open("search"), p.unavailable)
           : html` <section class="metadata">
               <div class="cover">
-                ${art ? html`<img src=${art} alt="" />` : icon(mdiMusic)}
+                ${
+                  art
+                    ? html`<img
+                        src=${art}
+                        alt=""
+                        @load=${(e: Event) => a.artLoaded?.(e.currentTarget as HTMLImageElement)}
+                      />`
+                    : icon(mdiMusic)
+                }
               </div>
               <div>
                 <h3 title=${p.title}>${p.title}</h3>
@@ -89,14 +107,17 @@ export function nowPlayingView(
       <div class="visual">
         <button class="edge" @click=${() => a.open("visualizers")}>
           ${icon(mdiWaveform)}Audio visualizer
-          <span>${p.playing ? "Live" : idle ? "Idle" : "Paused"}</span>
+          <span>${p.playing ? (muted ? "Muted" : "Live") : idle ? "Idle" : "Paused"}</span>
         </button>
         <div class="screen">
           <sonos-visualizer-canvas
             .playing=${p.playing}
             .palette=${palette}
             .seed=${p.seed}
-            .volume=${value}
+            .volume=${effectiveVolume}
+            .muted=${muted}
+            .position=${position}
+            .features=${features}
             .preset=${preset}
           ></sonos-visualizer-canvas>
         </div>
@@ -165,16 +186,34 @@ export function nowPlayingView(
                   ${icon(p.repeat === "one" ? mdiRepeatOnce : mdiRepeat)}
                 </button>
               </nav>
-              <label
-                >${icon(mdiVolumeHigh)}<input
+              <div class="volume">
+                ${icon(mdiVolumeHigh)}
+                <button
+                  class="vol-step"
+                  aria-label="Volume down"
+                  ?disabled=${volumeDisabled || value <= 0}
+                  @click=${() => a.stepVolume(-VOLUME_STEP)}
+                >
+                  ${icon(mdiMinus)}
+                </button>
+                <input
                   aria-label="Group volume"
                   type="range"
                   min="0"
                   max="100"
-                  ?disabled=${!p.room.levels.length}
+                  ?disabled=${volumeDisabled}
                   .value=${live(String(Math.round(value * 100)))}
                   @input=${(e: Event) => a.volume((e.target as HTMLInputElement).valueAsNumber / 100)}
-              /></label>
+                />
+                <button
+                  class="vol-step"
+                  aria-label="Volume up"
+                  ?disabled=${volumeDisabled || value >= 1}
+                  @click=${() => a.stepVolume(VOLUME_STEP)}
+                >
+                  ${icon(mdiPlus)}
+                </button>
+              </div>
             </div>`
     }
     <footer>

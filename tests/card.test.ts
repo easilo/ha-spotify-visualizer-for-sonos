@@ -4,7 +4,12 @@ import "../src/index";
 import type { SpotifySonosCard } from "../src/card";
 import type { Hass } from "../src/types";
 import { presetId, selectPreset } from "../src/state/preferences";
-import { extractPalette, pink } from "../src/state/color-extractor";
+import {
+  extractPalette,
+  isCrossOrigin,
+  neutral,
+} from "../src/state/color-extractor";
+import { clearAudioFeaturesCache } from "../src/state/audio-features";
 import fixtures from "../fixtures/spotifyplus-responses.json";
 
 const id = "media_player.den";
@@ -17,6 +22,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   localStorage.clear();
+  sessionStorage.clear();
+  clearAudioFeaturesCache();
   hass = {
     callService,
     callWS,
@@ -172,11 +179,16 @@ it("stores local preferences and honors changes to the global helper", async () 
   hass.states[helper] = { state: "wavy_form", attributes: {} };
   expect(presetId(hass, helper)).toBe("wavy_form");
 });
-it("returns the pink palette on a tainted canvas", async () => {
+it("returns the neutral fallback on a tainted canvas and only sets CORS for cross-origin artwork", async () => {
+  const seen: Array<{ src: string; crossOrigin?: string }> = [];
   vi.stubGlobal(
     "Image",
     class {
-      async decode() {}
+      src = "";
+      crossOrigin?: string;
+      async decode() {
+        seen.push({ src: this.src, crossOrigin: this.crossOrigin });
+      }
     },
   );
   const getImageData = vi.fn(() => {
@@ -186,10 +198,18 @@ it("returns the pink palette on a tainted canvas", async () => {
     drawImage: vi.fn(),
     getImageData,
   } as unknown as CanvasRenderingContext2D);
-  expect(await extractPalette("/api/media_player_proxy/test")).toEqual(pink);
-  expect(getImageData).toHaveBeenCalled();
+  expect(isCrossOrigin("/api/media_player_proxy/test")).toBe(false);
+  expect(isCrossOrigin("https://i.scdn.co/image/abc")).toBe(true);
+  expect(await extractPalette("/api/media_player_proxy/test")).toEqual(neutral);
+  expect(await extractPalette("https://i.scdn.co/image/abc")).toEqual(neutral);
+  expect(seen).toEqual([
+    { src: "/api/media_player_proxy/test", crossOrigin: undefined },
+    { src: "https://i.scdn.co/image/abc", crossOrigin: "anonymous" },
+  ]);
+  expect(getImageData).toHaveBeenCalledTimes(2);
 });
-it("updates both the card and canvas when a new song reuses the same artwork URL", async () => {
+it("always follows album cover colors without hot pink lock and updates both host and card", async () => {
+  localStorage.setItem("spotify-sonos-card:locked", "true");
   vi.stubGlobal(
     "Image",
     class {
@@ -214,9 +234,299 @@ it("updates both the card and canvas when a new song reuses the same artwork URL
     expect(root.querySelector("ha-card")!.getAttribute("style")).toContain(
       "--accent-primary:" + expected,
     );
+    expect(root.querySelector("ha-card")!.getAttribute("style")).toContain(
+      "--accent-tint:",
+    );
+    expect(card.style.getPropertyValue("--accent-primary")).toBe(expected);
     expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
       palette: { primary: expected },
     });
     data = new Uint8ClampedArray([0, 0, 255, 255]);
   }
+  root.querySelector<HTMLButtonElement>(".edge")!.click();
+  await card.updateComplete;
+  expect(root.textContent).not.toContain("Hot pink");
+  expect(root.textContent).not.toContain("Dynamic album colors");
+});
+it("falls back to SpotifyPlus cover URL when the Sonos proxy fails to load", async () => {
+  vi.stubGlobal(
+    "Image",
+    class {
+      src = "";
+      async decode() {
+        if (this.src.startsWith("/api/media_player_proxy/"))
+          throw new Error("proxy unavailable");
+      }
+    },
+  );
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data: new Uint8ClampedArray([0, 200, 100, 255]) }),
+  } as unknown as CanvasRenderingContext2D);
+  hass.states[id]!.attributes.entity_picture =
+    "/api/media_player_proxy/media_player.den?token=bad";
+  hass.states["media_player.sp"]!.attributes.media_title = "Title";
+  hass.states["media_player.sp"]!.attributes.sp_nowplaying_image_url =
+    "https://i.scdn.co/image/ok";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(1);
+  expect(card.style.getPropertyValue("--accent-primary")).toBe(
+    "hsl(150 88% 52%)",
+  );
+});
+it("steps group and speaker volume with minus and plus buttons", async () => {
+  button("Volume up").click();
+  button("Volume up").click();
+  await vi.advanceTimersByTimeAsync(120);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "volume_set", {
+    entity_id: id,
+    volume_level: 0.35,
+  });
+  hass.states[id]!.attributes.volume_level = 0.03;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  button("Volume down").click();
+  await vi.advanceTimersByTimeAsync(120);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "volume_set", {
+    entity_id: id,
+    volume_level: 0,
+  });
+  root.querySelector<HTMLButtonElement>(".output")!.click();
+  await card.updateComplete;
+  button("Den volume up").click();
+  await vi.advanceTimersByTimeAsync(120);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "volume_set", {
+    entity_id: id,
+    volume_level: 0.08,
+  });
+});
+
+it("fetches ReccoBeats audio features on Spotify track change and passes them to canvas", async () => {
+  const features = {
+    tempo: 124.7,
+    energy: 0.66,
+    danceability: 0.64,
+    loudness: -8.4,
+    acousticness: 0.05,
+    speechiness: 0.03,
+  };
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ content: [features] }),
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  hass.states[id]!.attributes.media_content_id =
+    "x-sonos-spotify:spotify%3atrack%3a4cOdK2wGLETKBW3PvgPWqT";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(String(fetchMock.mock.calls[0]?.[0])).toContain(
+    "4cOdK2wGLETKBW3PvgPWqT",
+  );
+  expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+    features,
+  });
+});
+
+it("aborts stale feature fetches on fast track skips", async () => {
+  const track1Features = {
+    tempo: 100,
+    energy: 0.5,
+    danceability: 0.5,
+    loudness: -10,
+    acousticness: 0.2,
+    speechiness: 0.04,
+  };
+  const track2Features = {
+    tempo: 140,
+    energy: 0.8,
+    danceability: 0.75,
+    loudness: -6,
+    acousticness: 0.02,
+    speechiness: 0.05,
+  };
+
+  let track1Signal: AbortSignal | undefined;
+  let resolveTrack1!: (value: unknown) => void;
+  const track1Pending = new Promise((resolve) => {
+    resolveTrack1 = resolve;
+  });
+
+  const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+    if (url.includes("1111111111111111111111")) {
+      track1Signal = init?.signal ?? undefined;
+      return track1Pending;
+    }
+    return Promise.resolve({
+      ok: true,
+      json: async () => ({ content: [track2Features] }),
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  hass.states[id]!.attributes.media_content_id =
+    "spotify:track:1111111111111111111111";
+  card.hass = { ...hass };
+  await card.updateComplete;
+
+  hass.states[id]!.attributes.media_content_id =
+    "spotify:track:2222222222222222222222";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+
+  expect(track1Signal?.aborted).toBe(true);
+
+  resolveTrack1({
+    ok: true,
+    json: async () => ({ content: [track1Features] }),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+
+  expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+    features: track2Features,
+  });
+});
+
+it("clears features on non-Spotify source and skips fetch when audio_features_lookup is false", async () => {
+  const features = {
+    tempo: 120,
+    energy: 0.7,
+    danceability: 0.65,
+    loudness: -7,
+    acousticness: 0.1,
+    speechiness: 0.04,
+  };
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ content: [features] }),
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  hass.states[id]!.attributes.media_content_id =
+    "spotify:track:3333333333333333333333";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+    features,
+  });
+
+  hass.states[id]!.attributes.source = "TV";
+  hass.states[id]!.attributes.media_content_id = "tv";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+    features: null,
+  });
+
+  fetchMock.mockClear();
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+  });
+  hass.states[id]!.attributes.source = "Spotify";
+  hass.states[id]!.attributes.media_content_id =
+    "spotify:track:4444444444444444444444";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("shows Muted, Live, Paused, and Idle status pills and updates canvas muted state", async () => {
+  const statusPill = () =>
+    root.querySelector("button.edge span")?.textContent?.trim();
+  const canvas = () => root.querySelector("sonos-visualizer-canvas");
+
+  expect(statusPill()).toBe("Live");
+  expect(canvas()).toMatchObject({ muted: false });
+
+  hass.states[id]!.attributes.is_volume_muted = true;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(statusPill()).toBe("Muted");
+  expect(canvas()).toMatchObject({ muted: true });
+
+  hass.states[id]!.attributes.is_volume_muted = false;
+  hass.states[id]!.attributes.volume_level = 0;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(statusPill()).toBe("Muted");
+  expect(canvas()).toMatchObject({ muted: true });
+
+  hass.states[id]!.attributes.volume_level = 0.25;
+  hass.states[id]!.state = "paused";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(statusPill()).toBe("Paused");
+  expect(canvas()).toMatchObject({ muted: false });
+
+  hass.states[id]!.state = "idle";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(statusPill()).toBe("Idle");
+  expect(canvas()).toMatchObject({ muted: false });
+});
+
+it("preserves the playback timeline across pause and resume when Sonos resets position to 0", async () => {
+  const startedAt = new Date(Date.now() - 45000).toISOString();
+  hass.states[id]!.attributes.media_position = 0;
+  hass.states[id]!.attributes.media_position_updated_at = startedAt;
+  hass.states[id]!.attributes.media_duration = 180;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:45");
+
+  hass.states[id]!.state = "paused";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:45");
+  expect(
+    root.querySelector<HTMLInputElement>('[aria-label="Seek"]')!.value,
+  ).toBe("45");
+
+  // Wait 10 seconds while paused, then resume with Sonos resetting position to 0
+  await vi.advanceTimersByTimeAsync(10000);
+  hass.states[id]!.state = "playing";
+  hass.states[id]!.attributes.media_position = 0;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:45");
+
+  // Advance 5 seconds of playback and confirm timeline continues from 0:45 -> 0:50
+  await vi.advanceTimersByTimeAsync(5000);
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:50");
+
+  // Second pause should hold 0:50, not drop back to 0:00 or 0:45
+  hass.states[id]!.state = "paused";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:50");
+
+  // Resume again, then Sonos reports a real non-zero seek position (1:15)
+  hass.states[id]!.state = "playing";
+  hass.states[id]!.attributes.media_position = 0;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:50");
+
+  hass.states[id]!.attributes.media_position = 75;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("1:15");
 });

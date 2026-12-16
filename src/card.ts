@@ -17,8 +17,16 @@ import {
   group,
 } from "./state/sonos-service";
 import { SpotifyService } from "./state/spotify-service";
-import { extractPalette, pink } from "./state/color-extractor";
-import { presetId, read, save, selectPreset } from "./state/preferences";
+import {
+  extractPaletteFromImage,
+  extractPaletteFromSources,
+  neutral,
+} from "./state/color-extractor";
+import {
+  fetchAudioFeatures,
+  type TrackAudioFeatures,
+} from "./state/audio-features";
+import { presetId, selectPreset } from "./state/preferences";
 import { nowPlayingView, type Panel } from "./components/now-playing-view";
 import { overlayShell } from "./components/overlays/overlay-shell";
 import { searchOverlay } from "./components/overlays/search-overlay";
@@ -39,6 +47,7 @@ export class SpotifySonosCard extends LitElement {
   private seek?: number;
   private seekTimer?: number;
   private roomTimers = new Map<string, number>();
+  private roomVolumes = new Map<string, number>();
   private volume?: number;
   private panel?: Panel;
   private busy = false;
@@ -53,19 +62,35 @@ export class SpotifySonosCard extends LitElement {
   private polling = false;
   private confirm?: number;
   private revision = 0;
-  private locked = read("locked") === "true";
   private art?: string;
   private colorKey = "";
-  private palette = pink;
+  private colorExtracted = false;
+  private palette = neutral;
+  private featureTrackId = "";
+  private audioFeatures: TrackAudioFeatures | null = null;
+  private featureAbort?: AbortController;
+  private wasPlaying = false;
+  private lastPlaying?: { seed: string; position: number };
+  private pausedPosition?: { seed: string; position: number };
+  private resumeAnchor?: {
+    seed: string;
+    position: number;
+    resumedAt: number;
+    rawPos: number;
+  };
 
   setConfig(config: CardConfig) {
     validateConfig(config);
     this.close();
     this.clearInput();
+    this.clearFeatures();
     this.config = config;
     this.target = config.default_speaker;
     this.fallback = undefined;
     this.art = undefined;
+    this.colorKey = "";
+    this.colorExtracted = false;
+    this.resetTimeline();
     this.requestUpdate();
   }
   getCardSize() {
@@ -83,13 +108,21 @@ export class SpotifySonosCard extends LitElement {
   disconnectedCallback() {
     window.clearInterval(this.timer);
     this.clearInput();
+    this.clearFeatures();
     this.close();
     super.disconnectedCallback();
+  }
+  private clearFeatures() {
+    this.featureAbort?.abort();
+    this.featureAbort = undefined;
+    this.featureTrackId = "";
+    this.audioFeatures = null;
   }
   private clearInput() {
     window.clearTimeout(this.seekTimer);
     this.roomTimers.forEach((timer) => window.clearTimeout(timer));
     this.roomTimers.clear();
+    this.roomVolumes.clear();
     window.clearTimeout(this.volumeTimer);
     this.volume = undefined;
     this.seek = undefined;
@@ -107,24 +140,75 @@ export class SpotifySonosCard extends LitElement {
       now - this.fallback.reportedAt < grace;
     return playback(this.hass, this.config, this.target, now, forced);
   }
+  private applyHostPalette() {
+    const {
+      primary,
+      secondary,
+      glow,
+      glowSecondary = neutral.glowSecondary!,
+      tint = neutral.tint!,
+      border = neutral.border!,
+    } = this.palette;
+    this.style.setProperty("--accent-primary", primary);
+    this.style.setProperty("--accent-secondary", secondary);
+    this.style.setProperty("--accent-glow", glow);
+    this.style.setProperty("--accent-glow-secondary", glowSecondary);
+    this.style.setProperty("--accent-tint", tint);
+    this.style.setProperty("--accent-border", border);
+  }
   private updateArt(p: Playback) {
     if (p.art || p.mode !== "idle") this.art = p.art;
-    const src = this.art;
-    const alternate = p.alternateArt;
-    const key =
-      this.locked || !src ? "" : JSON.stringify([src, alternate, p.seed]);
+    const candidates = Array.from(
+      new Set(
+        [this.art, ...p.artCandidates].filter((url): url is string => !!url),
+      ),
+    );
+    const key = candidates.length
+      ? JSON.stringify([candidates, p.seed])
+      : "";
     if (key === this.colorKey) return;
     this.colorKey = key;
-    if (!key || !src) {
-      this.palette = pink;
+    this.colorExtracted = false;
+    if (!key) {
+      this.palette = neutral;
       return;
     }
-    void extractPalette(src).then(async (palette) => {
-      if (this.colorKey !== key) return;
-      if (palette === pink && alternate && alternate !== src)
-        palette = await extractPalette(alternate);
-      if (this.colorKey !== key) return;
+    void extractPaletteFromSources(candidates).then((palette) => {
+      if (this.colorKey !== key || !palette) return;
+      this.colorExtracted = true;
       this.palette = palette;
+      this.requestUpdate();
+    });
+  }
+  private handleArtLoad = (image: HTMLImageElement) => {
+    if (this.colorExtracted || !this.colorKey) return;
+    const key = this.colorKey;
+    void extractPaletteFromImage(image).then((palette) => {
+      if (this.colorKey !== key || !palette) return;
+      this.colorExtracted = true;
+      this.palette = palette;
+      this.requestUpdate();
+    });
+  };
+  private updateFeatures(p: Playback) {
+    const nextId =
+      this.config.audio_features_lookup !== false &&
+      p.mode !== "idle" &&
+      p.mode !== "sonos_other"
+        ? (p.trackId ?? "")
+        : "";
+    if (nextId === this.featureTrackId) return;
+    this.featureAbort?.abort();
+    this.featureAbort = undefined;
+    this.featureTrackId = nextId;
+    this.audioFeatures = null;
+    if (!nextId) return;
+    const controller = new AbortController();
+    this.featureAbort = controller;
+    void fetchAudioFeatures(nextId, controller.signal).then((features) => {
+      if (this.featureTrackId !== nextId || controller.signal.aborted) return;
+      this.featureAbort = undefined;
+      this.audioFeatures = features;
       this.requestUpdate();
     });
   }
@@ -274,40 +358,63 @@ export class SpotifySonosCard extends LitElement {
       this.clearInput();
       this.target = id;
       this.art = undefined;
+      this.colorKey = "";
+      this.colorExtracted = false;
+      this.resetTimeline();
       this.close();
     });
   private setRoom = (id: string, level: number) => {
+    const clamped = Math.round(Math.max(0, Math.min(1, level)) * 100) / 100;
+    this.roomVolumes.set(id, clamped);
+    this.requestUpdate();
     window.clearTimeout(this.roomTimers.get(id));
     this.roomTimers.set(
       id,
       window.setTimeout(async () => {
         this.roomTimers.delete(id);
         try {
-          await setVolume(this.hass, id, level);
+          await setVolume(this.hass, id, clamped);
         } catch (e) {
           this.fail(e);
+        } finally {
+          if (this.roomVolumes.get(id) === clamped) {
+            this.roomVolumes.delete(id);
+            this.requestUpdate();
+          }
         }
       }, 120),
     );
   };
+  private stepRoom = (id: string, delta: number) => {
+    const current =
+      this.roomVolumes.get(id) ?? this.hass.states[id]?.attributes.volume_level;
+    if (current === undefined) return;
+    this.setRoom(id, current + delta);
+  };
   private setGroup = (value: number) => {
-    this.volume = value;
+    const clamped = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+    this.volume = clamped;
     this.requestUpdate();
     window.clearTimeout(this.volumeTimer);
     const coordinator = this.state.room.coordinator;
     this.volumeTimer = window.setTimeout(async () => {
       try {
         if (this.state.room.coordinator === coordinator)
-          await setGroupVolume(this.hass, this.target, value);
+          await setGroupVolume(this.hass, this.target, clamped);
       } catch (e) {
         this.fail(e);
       } finally {
-        if (this.volume === value) {
+        if (this.volume === clamped) {
           this.volume = undefined;
           this.requestUpdate();
         }
       }
     }, 120);
+  };
+  private stepGroup = (delta: number) => {
+    const room = this.state.room;
+    if (!room.levels.length) return;
+    this.setGroup((this.volume ?? room.average) + delta);
   };
   private overlay(p: Playback, preset: string) {
     switch (this.panel) {
@@ -349,26 +456,19 @@ export class SpotifySonosCard extends LitElement {
           this.changeRoom,
           (id) => this.run(() => toggleGroup(this.hass, this.target, id)),
           this.setRoom,
+          this.stepRoom,
+          this.roomVolumes,
         );
       case "visualizers":
-        return visualizerOverlay(
-          preset,
-          this.palette,
-          this.locked,
-          () => {
-            this.locked = !this.locked;
-            save("locked", String(this.locked));
-            this.requestUpdate();
-          },
-          (id) =>
-            this.run(async () => {
-              await selectPreset(
-                this.hass,
-                id,
-                this.config.visualizer_select_entity,
-              );
-              this.close();
-            }),
+        return visualizerOverlay(preset, this.palette, (id) =>
+          this.run(async () => {
+            await selectPreset(
+              this.hass,
+              id,
+              this.config.visualizer_select_entity,
+            );
+            this.close();
+          }),
         );
       default:
         return html``;
@@ -385,16 +485,90 @@ export class SpotifySonosCard extends LitElement {
     )
       this.fallback = undefined;
     this.updateArt(p);
+    this.updateFeatures(p);
+    this.updateTimeline(p);
+    this.applyHostPalette();
+  }
+  private resetTimeline() {
+    this.wasPlaying = false;
+    this.lastPlaying = undefined;
+    this.pausedPosition = undefined;
+    this.resumeAnchor = undefined;
+  }
+  private rawMediaPosition(p: Playback) {
+    return this.hass.states[p.transport]?.attributes.media_position ?? 0;
+  }
+  private anchoredPosition(p: Playback, now: number) {
+    const anchor = this.resumeAnchor;
+    if (!anchor || anchor.seed !== p.seed) return undefined;
+    const elapsed = Math.max(0, (now - anchor.resumedAt) / 1000);
+    const pos = anchor.position + elapsed;
+    return p.duration > 0 ? Math.min(p.duration, pos) : pos;
+  }
+  private updateTimeline(p: Playback) {
+    if (p.mode === "idle") {
+      this.resetTimeline();
+      return;
+    }
+    const now = Date.now();
+    const rawPos = this.rawMediaPosition(p);
+    if (p.playing) {
+      if (
+        !this.wasPlaying &&
+        this.pausedPosition?.seed === p.seed &&
+        p.position < this.pausedPosition.position - 1.5
+      ) {
+        this.resumeAnchor = {
+          seed: p.seed,
+          position: this.pausedPosition.position,
+          resumedAt: now,
+          rawPos,
+        };
+      }
+      this.pausedPosition = undefined;
+      if (this.resumeAnchor) {
+        const anchored = this.anchoredPosition(p, now);
+        if (
+          anchored === undefined ||
+          (rawPos > 0 && rawPos !== this.resumeAnchor.rawPos) ||
+          p.position >= anchored - 1.5
+        ) {
+          this.resumeAnchor = undefined;
+        }
+      }
+      const effective = this.anchoredPosition(p, now) ?? p.position;
+      this.lastPlaying = { seed: p.seed, position: effective };
+      this.wasPlaying = true;
+      return;
+    }
+    this.wasPlaying = false;
+    this.resumeAnchor = undefined;
+    if (this.pausedPosition?.seed !== p.seed) {
+      const held =
+        this.lastPlaying?.seed === p.seed
+          ? Math.max(p.position, this.lastPlaying.position)
+          : p.position;
+      this.pausedPosition = { seed: p.seed, position: held };
+    } else if (p.position > this.pausedPosition.position) {
+      this.pausedPosition = { seed: p.seed, position: p.position };
+    }
   }
   render() {
     if (!this.config || !this.hass) return nothing;
     const p = this.state;
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
-    const { primary, secondary, glow } = this.palette;
+    const {
+      primary,
+      secondary,
+      glow,
+      glowSecondary = neutral.glowSecondary!,
+      tint = neutral.tint!,
+      border = neutral.border!,
+    } = this.palette;
     const feedback = html`${this.busy ? html`<p role="status">Working…</p>` : nothing}
     ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     return html`<ha-card
-      style=${`--accent-primary:${primary};--accent-secondary:${secondary};--accent-glow:${glow}`}
+      style=${`--accent-primary:${primary};--accent-secondary:${secondary};--accent-glow:${glow};--accent-glow-secondary:${glowSecondary};--accent-tint:${tint};--accent-border:${border}`}
     >
       ${nowPlayingView(
         p,
@@ -404,11 +578,26 @@ export class SpotifySonosCard extends LitElement {
         {
           open: this.open,
           volume: this.setGroup,
-          command: (service, data) =>
-            this.run(() => command(this.hass, p.transport, service, data)),
+          stepVolume: this.stepGroup,
+          artLoaded: this.handleArtLoad,
+          command: (service, data) => {
+            if (
+              service === "media_previous_track" ||
+              service === "media_next_track"
+            )
+              this.resetTimeline();
+            return this.run(() =>
+              command(this.hass, p.transport, service, data),
+            );
+          },
           seek: (position, commit) => {
             window.clearTimeout(this.seekTimer);
             this.seek = position;
+            this.resumeAnchor = undefined;
+            if (this.pausedPosition?.seed === p.seed)
+              this.pausedPosition = { seed: p.seed, position };
+            if (this.lastPlaying?.seed === p.seed)
+              this.lastPlaying = { seed: p.seed, position };
             this.requestUpdate();
             if (commit) {
               void this.run(() =>
@@ -423,8 +612,14 @@ export class SpotifySonosCard extends LitElement {
             }
           },
         },
-        this.seek,
+        this.seek ??
+          (p.playing
+            ? this.anchoredPosition(p, Date.now())
+            : this.pausedPosition?.seed === p.seed
+              ? this.pausedPosition.position
+              : undefined),
         this.volume,
+        this.audioFeatures,
       )}
       ${this.fallback?.coordinator === p.room.coordinator ? html`<p class="amber">Bounce failed · Using Sonos Local Queue</p>` : nothing}
       ${this.panel ? overlayShell(this.panel, html`${feedback}${this.overlay(p, preset)}`, this.close) : feedback}

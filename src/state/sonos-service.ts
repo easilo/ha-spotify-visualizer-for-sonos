@@ -15,7 +15,12 @@ export function group(hass: Hass, target: string) {
   });
   const average =
     levels.reduce((total, m) => total + m.level, 0) / (levels.length || 1);
-  return { coordinator, ids, levels, average };
+  const states = ids.flatMap((id) => (hass.states[id] ? [hass.states[id]] : []));
+  const muted =
+    (states.length > 0 &&
+      states.every((state) => state.attributes.is_volume_muted === true)) ||
+    (levels.length > 0 && average <= 0.001);
+  return { coordinator, ids, levels, average, muted };
 }
 export function coordinatorRoom(
   hass: Hass,

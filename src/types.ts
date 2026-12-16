@@ -11,6 +11,7 @@ export interface CardConfig {
   visualizer_select_entity?: string;
   default_speaker: string;
   poll_interval_seconds?: number;
+  audio_features_lookup?: boolean;
   speakers: Speaker[];
 }
 export function validateConfig(config: CardConfig) {
@@ -58,6 +59,7 @@ export interface Entity {
     group_members?: string[];
     friendly_name?: string;
     volume_level?: number;
+    is_volume_muted?: boolean;
     source?: string;
     media_content_id?: string;
     media_title?: string;
@@ -68,6 +70,7 @@ export interface Entity {
     media_position_updated_at?: string;
     entity_picture?: string;
     sp_nowplaying_image_url?: string;
+    sp_track_uri_origin?: string;
     shuffle?: boolean;
     repeat?: string;
   };

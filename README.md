@@ -2,14 +2,14 @@
 
 Run `npm ci` and `npm run dev` to try the card in a local demo. Open the address Vite prints. Use Node.js 24 or newer.
 
-The demo uses simulated rooms and a small fictional music catalog. Use **Album color** to switch between eight covers. With **Dynamic album colors** enabled in the visualizer picker, the controls and visualizer follow the artwork. Search for `Neon` to try playback. The source buttons switch between Spotify, TV, idle and local queue. No commands go to your speakers.
+The demo uses simulated rooms and a small fictional music catalog. Use **Album color** to switch between eight covers. The card theme, controls and visualizer always follow the active artwork. Search for `Neon` to try playback. The source buttons switch between Spotify, TV, idle and local queue. No commands go to your speakers.
 
 ## Build and test
 
 1. Run `npm test` for the state, service, canvas and card tests.
 2. Run `npm run build` to type-check the project and generate `dist/spotify-sonos-card.js`. Only that JavaScript module goes on Home Assistant.
 
-The six visualizers generate motion from track identity, volume and playback state. They do not use a microphone or analyze the audio stream. Tap the visualizer header to pick a style or lock the hot-pink theme. Tap the room name for grouping and volume.
+The six visualizers shape motion from track audio features (tempo, energy, loudness, danceability, acousticness and speechiness) fetched from `https://api.reccobeats.com/v1/audio-features` and cached in `sessionStorage`, combined with playback position, volume and mute state. Unindexed tracks, non-Spotify sources, offline environments and `audio_features_lookup: false` fall back to a deterministic seeded profile. Muted groups, zero volume and near-silent tracks flatline the visualizer and show `Muted` in the header. They do not use a microphone or analyze the audio stream. Tap the visualizer header to pick a style. Tap the room name for grouping and volume.
 
 ## Install manually on Home Assistant OS
 

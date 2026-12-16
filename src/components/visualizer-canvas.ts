@@ -1,5 +1,6 @@
 import { LitElement, css, html } from "lit";
-import { pink } from "../state/color-extractor";
+import { neutral } from "../state/color-extractor";
+import type { TrackAudioFeatures } from "../state/audio-features";
 import { AudioSynth } from "../visualizers/audio-synth";
 import { createPreset } from "../visualizers/registry";
 
@@ -17,7 +18,10 @@ export class VisualizerCanvas extends LitElement {
   playing = false;
   preview = false;
   volume = 0.5;
-  palette = pink;
+  muted = false;
+  position?: number;
+  features: TrackAudioFeatures | null = null;
+  palette = neutral;
   private frame = 0;
   private last = 0;
   private synth = new AudioSynth("");
@@ -84,6 +88,11 @@ export class VisualizerCanvas extends LitElement {
       this.playing,
       this.volume,
       this.palette,
+      {
+        features: this.features,
+        muted: this.muted,
+        position: this.position,
+      },
     );
     this.last = now;
     ctx.save();
