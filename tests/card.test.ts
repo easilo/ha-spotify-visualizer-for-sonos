@@ -530,3 +530,53 @@ it("preserves the playback timeline across pause and resume when Sonos resets po
   await card.updateComplete;
   expect(root.querySelector(".progress span")!.textContent).toBe("1:15");
 });
+
+it("syncs timeline when seeking backwards or forwards on the Spotify phone app", async () => {
+  hass.states[id]!.attributes.media_duration = 180;
+  hass.states[id]!.attributes.media_position = 90;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  hass.states["media_player.sp"]!.attributes.media_title = "Title";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("1:30");
+
+  // Phone-app backwards seek: Sonos briefly pauses then resumes with new non-zero position (0:20)
+  hass.states[id]!.state = "paused";
+  hass.states[id]!.attributes.media_position = 90;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("1:30");
+
+  hass.states[id]!.state = "playing";
+  hass.states[id]!.attributes.media_position = 20;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:20");
+
+  // Phone-app seek while paused (backwards from 0:20 to 0:08)
+  hass.states[id]!.state = "paused";
+  hass.states[id]!.attributes.media_position = 20;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  hass.states[id]!.attributes.media_position = 8;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:08");
+
+  // Phone-app forward seek via fresher SpotifyPlus poll when Sonos hasn't pushed position
+  hass.states[id]!.state = "playing";
+  hass.states[id]!.attributes.media_position = 8;
+  hass.states[id]!.attributes.media_position_updated_at = new Date(
+    Date.now() - 5000,
+  ).toISOString();
+  hass.states["media_player.sp"]!.state = "playing";
+  hass.states["media_player.sp"]!.attributes.media_position = 135;
+  hass.states["media_player.sp"]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("2:15");
+});

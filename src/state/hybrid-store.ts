@@ -47,22 +47,39 @@ export function playback(
         ? "sonos_local_queue"
         : "spotify_connect";
   const metadata = mode === "spotify_connect" ? remote : undefined;
-  const duration = attrs.media_duration ?? metadata?.media_duration ?? 0;
-  const updated = Date.parse(attrs.media_position_updated_at ?? "");
-  const elapsed =
-    playing && Number.isFinite(updated)
-      ? Math.max(0, (now - updated) / 1000)
-      : 0;
-  const position = Math.min(
-    duration,
-    Math.max(0, (attrs.media_position ?? 0) + elapsed),
-  );
   // A Sonos stream can keep the same proxy URL and content ID across tracks.
   // Keep stale SpotifyPlus metadata out of the art while its poll catches up.
   const sameTrack =
     !attrs.media_title ||
     attrs.media_title.trim().toLowerCase() ===
       metadata?.media_title?.trim().toLowerCase();
+  const duration = attrs.media_duration ?? metadata?.media_duration ?? 0;
+  const sonosUpdated = Date.parse(attrs.media_position_updated_at ?? "");
+  const remotePos =
+    sameTrack && spotify?.state === entity?.state
+      ? metadata?.media_position
+      : undefined;
+  const remoteUpdated =
+    typeof remotePos === "number" && Number.isFinite(remotePos)
+      ? Date.parse(metadata?.media_position_updated_at ?? "")
+      : Number.NaN;
+  const useRemotePosition =
+    typeof remotePos === "number" &&
+    Number.isFinite(remotePos) &&
+    Number.isFinite(remoteUpdated) &&
+    (!Number.isFinite(sonosUpdated) || remoteUpdated > sonosUpdated);
+  const rawPosition = useRemotePosition
+    ? remotePos
+    : (attrs.media_position ?? 0);
+  const positionUpdatedAt = useRemotePosition
+    ? metadata?.media_position_updated_at
+    : attrs.media_position_updated_at;
+  const updated = useRemotePosition ? remoteUpdated : sonosUpdated;
+  const elapsed =
+    playing && Number.isFinite(updated)
+      ? Math.max(0, (now - updated) / 1000)
+      : 0;
+  const position = Math.min(duration, Math.max(0, rawPosition + elapsed));
   const trackId =
     mode === "idle" || mode === "sonos_other"
       ? undefined
@@ -109,6 +126,8 @@ export function playback(
     trackId,
     duration,
     position,
+    rawPosition,
+    positionUpdatedAt,
     source: source || "Audio",
     label: speaker?.label ?? attrs.friendly_name ?? room.coordinator,
     title: attrs.media_title || metadata?.media_title || source || "Sonos",

@@ -410,3 +410,31 @@ it("resolves playback trackId from Sonos and SpotifyPlus metadata and clears on 
   hass.states[a]!.attributes.source = "TV";
   expect(playback(hass, config, b, time).trackId).toBeUndefined();
 });
+
+it("prefers fresher SpotifyPlus position for the same track when Sonos has not updated after an external seek", () => {
+  hass.states[a]!.attributes.media_title = "Track";
+  hass.states[a]!.attributes.media_duration = 180;
+  hass.states[a]!.attributes.media_position = 10;
+  hass.states[a]!.attributes.media_position_updated_at = new Date(
+    time - 15000,
+  ).toISOString();
+  hass.states[config.spotifyplus_entity]!.attributes.media_position = 95;
+  hass.states[config.spotifyplus_entity]!.attributes.media_position_updated_at =
+    new Date(time - 2000).toISOString();
+
+  const synced = playback(hass, config, b, time);
+  expect(synced.position).toBe(97);
+  expect(synced.rawPosition).toBe(95);
+
+  // Ignore SpotifyPlus position if it is for a different track
+  hass.states[config.spotifyplus_entity]!.attributes.media_title = "Old Track";
+  expect(playback(hass, config, b, time).position).toBe(25);
+
+  // Ignore SpotifyPlus position if Sonos has a fresher update
+  hass.states[config.spotifyplus_entity]!.attributes.media_title = "Track";
+  hass.states[a]!.attributes.media_position = 40;
+  hass.states[a]!.attributes.media_position_updated_at = new Date(
+    time - 1000,
+  ).toISOString();
+  expect(playback(hass, config, b, time).position).toBe(41);
+});

@@ -76,7 +76,7 @@ export class SpotifySonosCard extends LitElement {
     seed: string;
     position: number;
     resumedAt: number;
-    rawPos: number;
+    rawUpdated: string;
   };
 
   setConfig(config: CardConfig) {
@@ -495,9 +495,6 @@ export class SpotifySonosCard extends LitElement {
     this.pausedPosition = undefined;
     this.resumeAnchor = undefined;
   }
-  private rawMediaPosition(p: Playback) {
-    return this.hass.states[p.transport]?.attributes.media_position ?? 0;
-  }
   private anchoredPosition(p: Playback, now: number) {
     const anchor = this.resumeAnchor;
     if (!anchor || anchor.seed !== p.seed) return undefined;
@@ -511,10 +508,12 @@ export class SpotifySonosCard extends LitElement {
       return;
     }
     const now = Date.now();
-    const rawPos = this.rawMediaPosition(p);
+    const rawPos = p.rawPosition;
+    const rawUpdated = p.positionUpdatedAt ?? "";
     if (p.playing) {
       if (
         !this.wasPlaying &&
+        rawPos <= 0 &&
         this.pausedPosition?.seed === p.seed &&
         p.position < this.pausedPosition.position - 1.5
       ) {
@@ -522,7 +521,7 @@ export class SpotifySonosCard extends LitElement {
           seed: p.seed,
           position: this.pausedPosition.position,
           resumedAt: now,
-          rawPos,
+          rawUpdated,
         };
       }
       this.pausedPosition = undefined;
@@ -530,7 +529,8 @@ export class SpotifySonosCard extends LitElement {
         const anchored = this.anchoredPosition(p, now);
         if (
           anchored === undefined ||
-          (rawPos > 0 && rawPos !== this.resumeAnchor.rawPos) ||
+          rawPos > 0 ||
+          (rawUpdated !== "" && rawUpdated !== this.resumeAnchor.rawUpdated) ||
           p.position >= anchored - 1.5
         ) {
           this.resumeAnchor = undefined;
@@ -543,14 +543,14 @@ export class SpotifySonosCard extends LitElement {
     }
     this.wasPlaying = false;
     this.resumeAnchor = undefined;
-    if (this.pausedPosition?.seed !== p.seed) {
+    if (rawPos > 0) {
+      this.pausedPosition = { seed: p.seed, position: p.position };
+    } else if (this.pausedPosition?.seed !== p.seed) {
       const held =
         this.lastPlaying?.seed === p.seed
-          ? Math.max(p.position, this.lastPlaying.position)
+          ? this.lastPlaying.position
           : p.position;
       this.pausedPosition = { seed: p.seed, position: held };
-    } else if (p.position > this.pausedPosition.position) {
-      this.pausedPosition = { seed: p.seed, position: p.position };
     }
   }
   render() {
