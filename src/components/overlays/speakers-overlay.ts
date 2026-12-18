@@ -20,10 +20,23 @@ export function speakersOverlay(
   groupAll?: () => void,
   unjoinAll?: () => void,
 ) {
+  const availableUnjoined = speakers.some(({ entity_id: id }) => {
+    const s = hass.states[id];
+    return (
+      s &&
+      !["unavailable", "unknown"].includes(s.state) &&
+      !room.ids.includes(id)
+    );
+  });
   return html`${
     speakers.length > 1
       ? html`<div class="group-actions">
-          <button @click=${() => groupAll?.()}>Group all</button>
+          <button
+            ?disabled=${!availableUnjoined}
+            @click=${() => groupAll?.()}
+          >
+            Group all
+          </button>
           <button
             ?disabled=${room.ids.length <= 1}
             @click=${() => unjoinAll?.()}
@@ -39,16 +52,24 @@ export function speakersOverlay(
       !speaker || ["unavailable", "unknown"].includes(speaker.state);
     const volumeDisabled = disabled || level === undefined;
     const current = level ?? 0;
+    const pct = Math.round(current * 100);
     const muted = speaker?.attributes.is_volume_muted === true;
     const active = room.coordinator === id;
     const grouped = room.ids.includes(id);
+    const statusText = disabled
+      ? "· Unavailable"
+      : active
+        ? "· Active"
+        : grouped
+          ? "· Grouped"
+          : "";
     return html`<div class="room">
       <button
         aria-pressed=${active}
         ?disabled=${disabled || grouped}
         @click=${() => select(id)}
       >
-        ${label} ${active ? "· Active" : grouped ? "· Grouped" : ""}
+        ${label}${statusText ? ` ${statusText}` : ""}
       </button>
       ${active ? nothing : html`<button ?disabled=${disabled} @click=${() => toggle(id)}>${room.ids.includes(id) ? "Unjoin" : "Join"}</button>`}
       <div class="room-volume">
@@ -71,11 +92,12 @@ export function speakersOverlay(
         </button>
         <input
           aria-label=${label + " volume"}
-          aria-valuetext=${Math.round(current * 100) + "%"}
+          aria-valuetext=${pct + "%"}
           type="range"
           min="0"
           max="100"
-          .value=${live(String(Math.round(current * 100)))}
+          style=${`--pct:${pct}%`}
+          .value=${live(String(pct))}
           ?disabled=${volumeDisabled}
           @input=${(e: Event) => volume(id, (e.target as HTMLInputElement).valueAsNumber / 100)}
         />
@@ -87,6 +109,7 @@ export function speakersOverlay(
         >
           ${icon(mdiPlus)}
         </button>
+        <span class="vol-pct" aria-hidden="true">${volumeDisabled ? "—" : `${pct}%`}</span>
       </div>
     </div>`;
   })}`;

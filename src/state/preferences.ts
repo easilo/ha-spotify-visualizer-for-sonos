@@ -91,3 +91,32 @@ export function recordRecentPlaylist(playlist: Item): Item[] {
   save(RECENT_PLAYLISTS_KEY, JSON.stringify(next));
   return next;
 }
+
+const SLEEP_ENDS_KEY = "sleep-ends";
+
+export function readSleepEnds(now = Date.now()): Map<string, number> {
+  const out = new Map<string, number>();
+  const raw = read(SLEEP_ENDS_KEY);
+  if (!raw) return out;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return out;
+    for (const [id, end] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof end === "number" && Number.isFinite(end) && end > now) {
+        out.set(id, end);
+      }
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+export function saveSleepEnds(ends: Map<string, number>, now = Date.now()) {
+  const active: Record<string, number> = {};
+  for (const [id, end] of ends) {
+    if (Number.isFinite(end) && end > now) active[id] = end;
+  }
+  save(SLEEP_ENDS_KEY, JSON.stringify(active));
+}

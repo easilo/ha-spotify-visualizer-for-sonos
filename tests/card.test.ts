@@ -970,7 +970,8 @@ it("accepts different queue additions while the first one is pending", async () 
   input.dispatchEvent(new Event("input"));
   await vi.advanceTimersByTimeAsync(350);
   callService.mockReturnValueOnce(new Promise(() => {}));
-  const add = root.querySelectorAll<HTMLButtonElement>('[aria-label="Add to queue"]');
+  const add = root.querySelectorAll<HTMLButtonElement>('[aria-label$="to queue"]');
+  expect(add[0].getAttribute("aria-label")).toBe("Add one to queue");
   add[0].click();
   add[1].click();
   expect(callService.mock.calls.map(([, , data]) => data.uris)).toEqual([
@@ -1125,4 +1126,287 @@ it("debounces homeassistant.update_entity when SpotifyPlus metadata lags", async
       (c) => c[0] === "homeassistant" && c[1] === "update_entity",
     ),
   ).toHaveLength(1);
+});
+
+it("omits crossorigin on display cover art and falls back to icon on load error", async () => {
+  vi.stubGlobal(
+    "Image",
+    class {
+      async decode() {
+        throw new Error("CORS blocked");
+      }
+    },
+  );
+  hass.states[id]!.attributes.entity_picture = "https://example.com/no-cors.jpg";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  const img = root.querySelector<HTMLImageElement>(".cover img")!;
+  expect(img).toBeTruthy();
+  expect(img.hasAttribute("crossorigin")).toBe(false);
+
+  img.dispatchEvent(new Event("error"));
+  await card.updateComplete;
+  expect(root.querySelector(".cover img")).toBeNull();
+  expect(root.querySelector(".cover svg")).toBeTruthy();
+
+  hass.states[id]!.attributes.entity_picture = "https://example.com/ok.jpg";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector<HTMLImageElement>(".cover img")?.getAttribute("src")).toBe(
+    "https://example.com/ok.jpg",
+  );
+});
+
+it("computes accessible --accent-on-primary foreground from palette luminance", async () => {
+  vi.stubGlobal(
+    "Image",
+    class {
+      async decode() {}
+    },
+  );
+  let data = new Uint8ClampedArray([0, 0, 255, 255]);
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data }),
+  } as unknown as CanvasRenderingContext2D);
+  hass.states[id]!.attributes.entity_picture = "/api/media_player_proxy/den?t=1";
+  hass.states[id]!.attributes.media_title = "Blue";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(1);
+  expect(card.style.getPropertyValue("--accent-on-primary")).toBe("#fbfafe");
+
+  data = new Uint8ClampedArray([0, 220, 100, 255]);
+  hass.states[id]!.attributes.media_title = "Green";
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(1);
+  expect(card.style.getPropertyValue("--accent-on-primary")).toBe("#090810");
+});
+
+it("delays Working status in floating toast-stack and toggles visible class", async () => {
+  let resolveCall!: () => void;
+  callService.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      resolveCall = resolve;
+    }),
+  );
+  button("Pause").click();
+  await card.updateComplete;
+  const feedback = root.querySelector(".toast-stack .feedback")!;
+  expect(feedback.classList.contains("visible")).toBe(false);
+  expect(feedback.textContent?.trim()).toBe("");
+
+  await vi.advanceTimersByTimeAsync(349);
+  await card.updateComplete;
+  expect(feedback.classList.contains("visible")).toBe(false);
+
+  await vi.advanceTimersByTimeAsync(1);
+  await card.updateComplete;
+  expect(feedback.classList.contains("visible")).toBe(true);
+  expect(feedback.querySelector('[role="status"]')!.textContent).toBe("Working…");
+
+  resolveCall();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(feedback.classList.contains("visible")).toBe(false);
+});
+
+it("applies semantic status badge classes and slider --pct fill variables", async () => {
+  const badge = () => root.querySelector(".badge")!;
+  expect(badge().classList.contains("spotify")).toBe(true);
+
+  hass.states[id]!.attributes.media_position = 30;
+  hass.states[id]!.attributes.media_position_updated_at = new Date().toISOString();
+  hass.states[id]!.attributes.volume_level = 0.4;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(root.querySelector<HTMLInputElement>('[aria-label="Seek"]')!.getAttribute("style")).toBe(
+    "--pct:50%",
+  );
+  expect(root.querySelector<HTMLInputElement>('[aria-label="Group volume"]')!.getAttribute("style")).toBe(
+    "--pct:40%",
+  );
+
+  hass.states[id]!.attributes.source = "TV";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(badge().classList.contains("other")).toBe(true);
+
+  hass.states[id]!.state = "idle";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(badge().classList.contains("idle")).toBe(true);
+
+  hass.states[id]!.state = "unavailable";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(badge().classList.contains("unavailable")).toBe(true);
+});
+
+it("toggles overflow menu, opens overlay with drag handle, and closes on Escape", async () => {
+  expect(root.querySelector(".more-menu")).toBeNull();
+  button("More actions").click();
+  await card.updateComplete;
+  expect(root.querySelector(".more-menu")).toBeTruthy();
+  expect(button("More actions").getAttribute("aria-expanded")).toBe("true");
+
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await card.updateComplete;
+  expect(root.querySelector(".more-menu")).toBeNull();
+
+  button("More actions").click();
+  await card.updateComplete;
+  const vizItem = Array.from(
+    root.querySelectorAll<HTMLButtonElement>('.more-menu [role="menuitem"]'),
+  ).find((b) => b.textContent?.includes("Audio visualizer"))!;
+  vizItem.click();
+  await card.updateComplete;
+  expect(root.querySelector(".more-menu")).toBeNull();
+  expect(root.querySelector("dialog .drag-handle")).toBeTruthy();
+  expect(root.querySelector("dialog")?.getAttribute("aria-labelledby")).toBe("overlay-title");
+  expect(root.querySelector("dialog .overlay-body")).toBeTruthy();
+});
+
+it("searches immediately on category click, restores focus on dialog close, and dismisses errors", async () => {
+  callWS.mockImplementation(async ({ service }) => ({
+    response: {
+      result: {
+        items:
+          service === "search_albums"
+            ? [{ name: "Discovery", uri: "spotify:album:1", artists: [{ name: "Daft Punk" }] }]
+            : [],
+      },
+    },
+  }));
+  const searchBtn = button("Search Spotify");
+  searchBtn.focus();
+  searchBtn.click();
+  await card.updateComplete;
+  const input = root.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.value = "daft";
+  input.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+
+  // Category switch fires immediately without waiting 350ms
+  const albumsTab = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".filters button"),
+  ).find((b) => b.textContent?.trim() === "albums")!;
+  albumsTab.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.querySelector(".row-play")?.textContent).toContain("Discovery");
+
+  // Closing restores focus to opener button
+  button("Close").click();
+  await card.updateComplete;
+  expect(root.activeElement).toBe(searchBtn);
+
+  // Error shows dismiss button and auto-clears after 8s
+  callService.mockRejectedValueOnce(new Error("Speaker offline"));
+  button("Pause").click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.querySelector('[role="alert"]')?.textContent).toContain("Speaker offline");
+  button("Dismiss error").click();
+  await card.updateComplete;
+  expect(root.querySelector('[role="alert"]')?.textContent?.trim()).toBe("");
+
+  callService.mockRejectedValueOnce(new Error("Transient timeout"));
+  button("Pause").click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.querySelector('[role="alert"]')?.textContent).toContain("Transient timeout");
+  await vi.advanceTimersByTimeAsync(8000);
+  await card.updateComplete;
+  expect(root.querySelector('[role="alert"]')?.textContent?.trim()).toBe("");
+});
+
+it("skips re-render on unrelated hass entity updates, persists sleep timer, and coalesces rapid seeks", async () => {
+  const renderSpy = vi.spyOn(card, "render");
+  renderSpy.mockClear();
+
+  // Unrelated entity update with new states map -> shouldUpdate returns false
+  card.hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      "sensor.living_room_temp": { state: "22", attributes: {} },
+    },
+  };
+  await card.updateComplete;
+  expect(renderSpy).not.toHaveBeenCalled();
+
+  // Watched entity update -> re-renders
+  card.hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: { ...hass.states[id]!, attributes: { ...hass.states[id]!.attributes, volume_level: 0.5 } },
+    },
+  };
+  await card.updateComplete;
+  expect(renderSpy).toHaveBeenCalledTimes(1);
+
+  // Sleep timer persists across setConfig
+  button("Sleep timer").click();
+  await card.updateComplete;
+  const fifteen = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".sleep-grid button"),
+  ).find((b) => b.textContent?.trim() === "15 min")!;
+  fifteen.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  await card.updateComplete;
+  expect(button("Sleep timer").getAttribute("aria-pressed")).toBe("true");
+
+  // Rapid seek commits coalesce within 150ms
+  callService.mockClear();
+  const seekInput = root.querySelector<HTMLInputElement>('[aria-label="Seek"]')!;
+  seekInput.value = "10";
+  seekInput.dispatchEvent(new Event("change"));
+  seekInput.value = "15";
+  seekInput.dispatchEvent(new Event("change"));
+  seekInput.value = "20";
+  seekInput.dispatchEvent(new Event("change"));
+  expect(callService.mock.calls.filter((c) => c[1] === "media_seek")).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(150);
+  expect(callService.mock.calls.filter((c) => c[1] === "media_seek")).toHaveLength(2);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "media_seek", {
+    entity_id: id,
+    seek_position: 20,
+  });
+});
+
+it("disables Group all when all speakers are joined and shows volume percent and unavailable status", async () => {
+  const kitchen = "media_player.kitchen";
+  const bath = "media_player.bath";
+  hass.states[kitchen] = { state: "playing", attributes: { volume_level: 0.45 } };
+  hass.states[bath] = { state: "unavailable", attributes: {} };
+  hass.states[id]!.attributes.group_members = [id, kitchen];
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+      { entity_id: bath, spotify_name: "Bath", label: "Bath" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+
+  button("Speakers & groups").click();
+  await card.updateComplete;
+  const groupAllBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".group-actions button"),
+  ).find((b) => b.textContent?.trim() === "Group all")!;
+  expect(groupAllBtn.disabled).toBe(true);
+  expect(root.textContent).toContain("45%");
+  expect(root.textContent).toContain("Bath · Unavailable");
 });

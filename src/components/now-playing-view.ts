@@ -20,14 +20,15 @@ import {
   mdiTimerOutline,
   mdiMinus,
   mdiPlus,
+  mdiDotsVertical,
 } from "@mdi/js";
 import type { Item } from "../types";
 import type { Playback } from "../state/hybrid-store";
 import type { TrackAudioFeatures } from "../state/audio-features";
-import { isCrossOrigin } from "../state/color-extractor";
 import type { VisualizerPalette } from "../visualizers/types";
 import { idleView } from "./idle-view";
 import { icon } from "./icons";
+import { formatClock } from "./format";
 
 export type Panel = "search" | "queue" | "speakers" | "visualizers" | "sleep";
 export interface Actions {
@@ -38,23 +39,20 @@ export interface Actions {
   stepVolume: (delta: number) => void;
   mute: () => void;
   toggleKiosk: () => void;
+  toggleMenu?: () => void;
+  closeMenu?: () => void;
   play: (uri: string, item?: Item) => void;
   artLoaded?: (image: HTMLImageElement) => void;
+  artError?: () => void;
 }
 export interface NowPlayingOptions {
   suspended?: boolean;
   kiosk?: boolean;
+  menuOpen?: boolean;
   sleepSeconds?: number;
   quickPlay?: Item[];
 }
 const VOLUME_STEP = 0.05;
-const clock = (seconds: number) => {
-  const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = String(s % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
-};
 
 export function nowPlayingView(
   p: Playback,
@@ -70,6 +68,7 @@ export function nowPlayingView(
   const {
     suspended = false,
     kiosk = false,
+    menuOpen = false,
     sleepSeconds = 0,
     quickPlay = [],
   } = options;
@@ -85,6 +84,20 @@ export function nowPlayingView(
   const muted = p.muted || (volume !== undefined && volume <= 0);
   const position = seek ?? p.position;
   const volumeDisabled = !p.room.levels.length;
+  const seekPct =
+    p.duration > 0
+      ? Math.max(0, Math.min(100, (position / p.duration) * 100))
+      : 0;
+  const volPct = Math.max(0, Math.min(100, Math.round(value * 100)));
+  const badgeState = idle
+    ? p.unavailable
+      ? " unavailable"
+      : " idle"
+    : other
+      ? " other"
+      : fallback
+        ? " amber"
+        : " spotify";
   const sourceLabel = idle
     ? p.unavailable
       ? "Unavailable"
@@ -110,7 +123,7 @@ export function nowPlayingView(
     </div>
     <div class="scrim" aria-hidden="true"></div>
     <header class="card-header">
-      <span class=${`badge${fallback ? " amber" : ""}`}
+      <span class=${`badge${badgeState}`}
         ><span class="dot"></span>${sourceLabel}</span
       >
       <div class="actions">
@@ -125,6 +138,7 @@ export function nowPlayingView(
           ${icon(mdiPlaylistMusic)}
         </button>
         <button
+          class="secondary-action"
           aria-label="Audio visualizer"
           @click=${() => a.open("visualizers")}
         >
@@ -139,40 +153,86 @@ export function nowPlayingView(
           >${count > 1 ? html`<span class="count-badge">${count}</span>` : nothing}
         </button>
         <button
+          class="secondary-action"
           aria-label="Sleep timer"
           aria-pressed=${sleepSeconds > 0}
           @click=${() => a.open("sleep")}
         >
-          ${icon(mdiTimerOutline)}${sleepSeconds > 0 ? html`<span class="btn-label">${clock(sleepSeconds)}</span>` : nothing}
+          ${icon(mdiTimerOutline)}${sleepSeconds > 0 ? html`<span class="sleep-label">${formatClock(sleepSeconds)}</span>` : nothing}
         </button>
         <button
+          class="secondary-action"
           aria-label=${kiosk ? "Exit fullscreen" : "Fullscreen"}
           aria-pressed=${kiosk}
           @click=${() => a.toggleKiosk()}
         >
           ${icon(kiosk ? mdiFullscreenExit : mdiFullscreen)}
         </button>
+        <div class="more-wrap">
+          <button
+            class="more-btn"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-expanded=${menuOpen}
+            @click=${() => a.toggleMenu?.()}
+          >
+            ${icon(mdiDotsVertical)}${sleepSeconds > 0 || kiosk ? html`<span class="more-dot" aria-hidden="true"></span>` : nothing}
+          </button>
+          ${
+            menuOpen
+              ? html`<div class="more-menu" role="menu">
+                  <button
+                    role="menuitem"
+                    @click=${() => {
+                      a.closeMenu?.();
+                      a.open("visualizers");
+                    }}
+                  >
+                    ${icon(mdiWaveform)}Audio visualizer
+                  </button>
+                  <button
+                    role="menuitem"
+                    @click=${() => {
+                      a.closeMenu?.();
+                      a.open("sleep");
+                    }}
+                  >
+                    ${icon(mdiTimerOutline)}Sleep timer${sleepSeconds > 0 ? html` <span class="sleep-label">· ${formatClock(sleepSeconds)}</span>` : nothing}
+                  </button>
+                  <button
+                    role="menuitem"
+                    @click=${() => {
+                      a.closeMenu?.();
+                      a.toggleKiosk();
+                    }}
+                  >
+                    ${icon(kiosk ? mdiFullscreenExit : mdiFullscreen)}${kiosk ? "Exit fullscreen" : "Fullscreen"}
+                  </button>
+                </div>`
+              : nothing
+          }
+        </div>
       </div>
     </header>
     <div class="main">
       ${
         idle
-          ? idleView(art, () => a.open("search"), p.unavailable, quickPlay, a.play)
+          ? idleView(art, () => a.open("search"), p.unavailable, quickPlay, a.play, a.artError)
           : html` <section class="metadata">
               <div class="cover">
                 ${
                   art
                     ? html`<img
-                        crossorigin=${isCrossOrigin(art) ? "anonymous" : nothing}
                         src=${art}
                         alt=""
                         @load=${(e: Event) => a.artLoaded?.(e.currentTarget as HTMLImageElement)}
+                        @error=${() => a.artError?.()}
                       />`
                     : icon(mdiMusic)
                 }
               </div>
               <div class="track-meta">
-                <h3 title=${p.title}>${p.title}</h3>
+                <h2 title=${p.title}>${p.title}</h2>
                 <p title=${p.subtitle}>${p.subtitle}</p>
               </div>
             </section>`
@@ -183,22 +243,23 @@ export function nowPlayingView(
         ? nothing
         : html` <div class="dock">
             <div class="progress">
-              <span>${clock(position)}</span>
+              <span>${formatClock(position)}</span>
               <input
                 aria-label="Seek"
-                aria-valuetext="${clock(position)} of ${clock(p.duration)}"
+                aria-valuetext="${formatClock(position)} of ${formatClock(p.duration)}"
                 type="range"
                 min="0"
                 max=${p.duration}
                 ?disabled=${!p.duration}
+                style=${`--pct:${seekPct}%`}
                 .value=${live(String(Math.floor(position)))}
                 @input=${(e: Event) => a.seek((e.target as HTMLInputElement).valueAsNumber, false)}
                 @change=${(e: Event) => a.seek((e.target as HTMLInputElement).valueAsNumber, true)}
               />
-              <span>${clock(p.duration)}</span>
+              <span>${formatClock(p.duration)}</span>
             </div>
             <div class="controls">
-              <nav>
+              <nav aria-label="Playback controls">
                 <button
                   aria-label="Shuffle"
                   ?disabled=${other}
@@ -255,12 +316,13 @@ export function nowPlayingView(
                 </button>
                 <input
                   aria-label="Group volume"
-                  aria-valuetext="${Math.round(value * 100)}%"
+                  aria-valuetext="${volPct}%"
                   type="range"
                   min="0"
                   max="100"
                   ?disabled=${volumeDisabled}
-                  .value=${live(String(Math.round(value * 100)))}
+                  style=${`--pct:${volPct}%`}
+                  .value=${live(String(volPct))}
                   @input=${(e: Event) => a.volume((e.target as HTMLInputElement).valueAsNumber / 100)}
                 />
                 <button

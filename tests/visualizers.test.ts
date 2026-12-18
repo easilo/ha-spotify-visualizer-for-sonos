@@ -600,7 +600,7 @@ describe("VisualizerCanvas", () => {
     expect(mockCtx.setTransform).toHaveBeenLastCalledWith(1.5, 0, 0, 1.5, 0, 0);
   });
 
-  it("throttles preview (<45ms) and reduced-motion (<200ms) but not normal 60Hz frames", async () => {
+  it("throttles preview (<45ms), stops loop on reduced-motion, and runs normal 60Hz frames", async () => {
     const el = await mountCanvas({ playing: true, preview: false });
     triggerResize(300, 150);
 
@@ -622,18 +622,23 @@ describe("VisualizerCanvas", () => {
     flushFrame(250); // 50ms >= 45ms -> draws
     expect(mockCtx.save).toHaveBeenCalledTimes(2);
 
-    // Reduced-motion throttles frames < 200ms
+    // Reduced-motion renders a single static frame and stops scheduling rAF
     document.body.innerHTML = "";
     reducedMotion = true;
     mockCtx.save.mockClear();
-    await mountCanvas({ playing: true, preview: false });
+    const rmEl = await mountCanvas({ playing: true, preview: false });
     triggerResize(300, 150);
     flushFrame(1000);
     expect(mockCtx.save).toHaveBeenCalledTimes(1);
-    flushFrame(1100); // 100ms < 200ms -> throttled
-    expect(mockCtx.save).toHaveBeenCalledTimes(1);
-    flushFrame(1250); // 250ms >= 200ms -> draws
+    expect(rafQueue.size).toBe(0);
+
+    // Redraws one frame on seed change, then stops again
+    rmEl.seed = "next-track";
+    await rmEl.updateComplete;
+    expect(rafQueue.size).toBe(1);
+    flushFrame(1100);
     expect(mockCtx.save).toHaveBeenCalledTimes(2);
+    expect(rafQueue.size).toBe(0);
   });
 
   it("stops rAF when suspended and resumes when unsuspended", async () => {

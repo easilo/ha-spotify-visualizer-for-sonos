@@ -1,4 +1,5 @@
 import { html, nothing } from "lit";
+import { formatClock } from "../format";
 
 const DURATIONS: Array<{ label: string; seconds: number }> = [
   { label: "15 min", seconds: 900 },
@@ -6,14 +7,6 @@ const DURATIONS: Array<{ label: string; seconds: number }> = [
   { label: "45 min", seconds: 2700 },
   { label: "60 min", seconds: 3600 },
 ];
-
-const formatRemaining = (seconds: number) => {
-  const s = Math.max(0, Math.floor(seconds));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = String(s % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
-};
 
 export function sleepOverlay(
   onSet: (seconds: number | null) => void,
@@ -23,7 +16,7 @@ export function sleepOverlay(
       activeSeconds > 0
         ? html`<div class="sleep-active">
             <span>Active timer</span>
-            <strong>${formatRemaining(activeSeconds)} left</strong>
+            <strong>${formatClock(activeSeconds)} left</strong>
           </div>`
         : nothing
     }

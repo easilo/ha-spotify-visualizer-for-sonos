@@ -27,9 +27,10 @@ export function idleView(
   unavailable: boolean,
   quickPlay: Item[] = [],
   onPlay?: (uri: string, item?: Item) => void,
+  artError?: () => void,
 ) {
   return html`<div class="idle">
-    ${art ? html`<img src=${art} alt="" />` : nothing}
+    ${art ? html`<img src=${art} alt="" @error=${() => artError?.()} />` : nothing}
     ${unavailable ? html`<strong>Speaker unavailable</strong>` : html`<button class="primary" @click=${search}>${icon(mdiMagnify)}Search Spotify</button>`}
     ${!unavailable && onPlay ? quickPlayShelf(quickPlay, onPlay) : nothing}
   </div>`;

@@ -255,7 +255,7 @@ export class VisualizerCanvas extends LitElement {
     if (!this.width || !this.height) return;
     const reducedMotion = this.prefersReducedMotion();
     const minInterval = reducedMotion
-      ? 200
+      ? 0
       : this.preview
         ? 45
         : this.background
@@ -298,14 +298,15 @@ export class VisualizerCanvas extends LitElement {
     this.plugin.render(ctx, this.width, this.height, f);
     ctx.restore();
     const settled =
-      !this.preview &&
-      this.synth.isSettled(
-        this.playing,
-        this.muted,
-        this.volume,
-        this.features,
-      ) &&
-      (this.plugin.isSettled?.() ?? true);
+      reducedMotion ||
+      (!this.preview &&
+        this.synth.isSettled(
+          this.playing,
+          this.muted,
+          this.volume,
+          this.features,
+        ) &&
+        (this.plugin.isSettled?.() ?? true));
     if (!this.suspended && !settled) {
       this.frame = requestAnimationFrame(this.draw);
     }

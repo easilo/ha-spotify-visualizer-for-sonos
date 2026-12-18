@@ -16,7 +16,7 @@ export function overlayShell(
   close: () => void,
 ) {
   return html`<dialog
-    aria-label=${titles[panel]}
+    aria-labelledby="overlay-title"
     @cancel=${close}
     @close=${close}
     @pointerdown=${(e: Event) => {
@@ -50,10 +50,11 @@ export function overlayShell(
           delete (e.currentTarget as HTMLElement).dataset.y;
         }}
       >
-        <h2>${titles[panel]}</h2>
+        <h2 id="overlay-title">${titles[panel]}</h2>
+        <span class="drag-handle" aria-hidden="true"></span>
         <button aria-label="Close" @click=${close}>${icon(mdiClose)}</button>
       </header>
-      ${content}
+      <div class="overlay-body">${content}</div>
     </article>
   </dialog>`;
 }

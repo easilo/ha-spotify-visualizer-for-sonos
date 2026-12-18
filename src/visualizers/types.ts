@@ -1,5 +1,6 @@
 export interface VisualizerPalette {
   primary: string; // extracted dominant album accent
+  onPrimary?: string; // accessible foreground color over primary
   secondary: string; // complementary/shifted hue for gradients
   glow: string; // translucent glow tint
   glowSecondary?: string; // secondary ambient card glow

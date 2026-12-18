@@ -12,24 +12,25 @@ export function queueOverlay(
   return html`<button @click=${search}>+ Add songs</button>
     ${
       queue?.current
-        ? html`<h4>Now playing</h4>
+        ? html`<h4 class="section-label">Now playing</h4>
             <div class="row">${itemLabel(queue.current)}</div>`
         : nothing
     }
-    <h4>Up next</h4>
+    <h4 class="section-label">Up next</h4>
     ${
       !queue
-        ? html`<p>Loading queue…</p>`
+        ? html`<p class="muted-note">Loading queue…</p>`
         : queue.items.length
           ? queue.items.map(
               (item, i) =>
                 html` <button class="row" @click=${() => skip(i + 1)}>
-                    ${i + 1} ${itemLabel(item)}
+                    <span class="queue-index">${i + 1}</span>
+                    ${itemLabel(item)}
                   </button>
                   ${
                     confirm === i + 1
                       ? html`<section class="confirm">
-                          <p>Replace the queue with this track?</p>
+                          <p>Skipping more than 5 tracks requires replacing the queue. Replace the queue with this track?</p>
                           <button @click=${() => replace(item.uri)}>
                             Replace</button
                           ><button @click=${() => replace()}>Cancel</button>
@@ -37,6 +38,6 @@ export function queueOverlay(
                       : nothing
                   }`,
             )
-          : html`<p>Queue is empty</p>`
+          : html`<p class="muted-note">Queue is empty</p>`
     }`;
 }

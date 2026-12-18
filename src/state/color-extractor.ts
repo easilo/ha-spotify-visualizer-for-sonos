@@ -1,7 +1,48 @@
 import type { VisualizerPalette } from "../visualizers/types";
 
+const DARK_TEXT = "#090810";
+const LIGHT_TEXT = "#fbfafe";
+const DARK_LUM = 0.0029;
+const LIGHT_LUM = 0.961;
+
+function linearize(channel: number): number {
+  return channel <= 0.03928
+    ? channel / 12.92
+    : Math.pow((channel + 0.055) / 1.055, 2.4);
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const sn = s / 100;
+  const ln = l / 100;
+  const c = (1 - Math.abs(2 * ln - 1)) * sn;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = ln - c / 2;
+  const [r, g, b] =
+    h < 60
+      ? [c, x, 0]
+      : h < 120
+        ? [x, c, 0]
+        : h < 180
+          ? [0, c, x]
+          : h < 240
+            ? [0, x, c]
+            : h < 300
+              ? [x, 0, c]
+              : [c, 0, x];
+  return [r + m, g + m, b + m];
+}
+
+export function contrastOnHsl(hue: number, saturation: number, light: number): string {
+  const [r, g, b] = hslToRgb(((hue % 360) + 360) % 360, saturation, light);
+  const lum = 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+  const darkRatio = (lum + 0.05) / (DARK_LUM + 0.05);
+  const lightRatio = (LIGHT_LUM + 0.05) / (lum + 0.05);
+  return darkRatio >= lightRatio ? DARK_TEXT : LIGHT_TEXT;
+}
+
 export const neutral: VisualizerPalette = {
   primary: "hsl(220 20% 72%)",
+  onPrimary: contrastOnHsl(220, 20, 72),
   secondary: "hsl(220 26% 84%)",
   glow: "hsl(220 28% 66% / .32)",
   glowSecondary: "hsl(220 24% 58% / .18)",
@@ -13,6 +54,7 @@ export const neutral: VisualizerPalette = {
 // Kept as fallback export for CORS-tainted canvas compatibility.
 export const pink: VisualizerPalette = {
   primary: "#ff2d87",
+  onPrimary: DARK_TEXT,
   secondary: "#ff66b2",
   glow: "rgba(255,45,135,.32)",
   glowSecondary: "rgba(255,102,178,.18)",
@@ -33,6 +75,7 @@ function makePalette(
   const borderSat = Math.min(76, Math.round(saturation * 0.85));
   return {
     primary: `hsl(${hue} ${saturation}% ${light}%)`,
+    onPrimary: contrastOnHsl(hue, saturation, light),
     secondary: `hsl(${secondaryHue} ${secondarySat}% ${secondaryLight}%)`,
     glow: `hsl(${hue} ${Math.min(96, saturation + 8)}% 56% / .40)`,
     glowSecondary: `hsl(${secondaryHue} ${Math.min(92, saturation + 4)}% 54% / .22)`,
