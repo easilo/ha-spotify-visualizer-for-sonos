@@ -10,8 +10,12 @@ A Home Assistant Lovelace dashboard card for controlling Spotify playback on Son
 - **Home Assistant 2025.4 or newer** (required for variable scoping in `ha-config/scripts.yaml`).
 - **Sonos integration** (built-in) for transport, volume, mute, grouping, and sleep timers.
 - **SpotifyPlus integration** with a **Spotify Premium** account for search, Up Next queue, favorites, recently played playlists, and Spotify Connect transfers.
-- **SpotifyPlus Desktop Player OAuth2 + librespot** configured so SpotifyPlus can wake and transfer to Sonos rooms. See the [SpotifyPlus Desktop Player guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-desktop-player-authentication-configuration) and [librespot setup guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-connect-addon-librespot-support).
-- **A muted Spotify Connect receiver** (default name `HA Bounce`, such as the HA OS Spotify Connect app) to wake sleeping Sonos speakers when starting playback cold.
+
+### Recommended (for waking sleeping speakers into Spotify Connect)
+- **SpotifyPlus Desktop Player OAuth2 + librespot** so SpotifyPlus can wake and transfer to idle Sonos rooms (`force_activate_device: true`). See the [SpotifyPlus Desktop Player guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-desktop-player-authentication-configuration) and [librespot setup guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-connect-addon-librespot-support).
+- **A muted Spotify Connect receiver** (default name `HA Bounce`, such as the HA OS Spotify Connect app) used to start playback cold before transferring to Sonos.
+
+Without librespot auth or `HA Bounce`, already-active Spotify Connect sessions still work normally. Cold-starting a sleeping room falls back to **Sonos Local Queue** (amber badge) for tracks, albums, and playlists, where **Up next**, **Add to queue**, and artist URIs are unavailable until a Spotify Connect session is active.
 
 ### Optional
 - **Internet access to `api.reccobeats.com`** for per-track audio features (tempo, energy, loudness, danceability, acousticness, speechiness). Set `audio_features_lookup: false` on offline networks to use the deterministic fallback without making external requests.
