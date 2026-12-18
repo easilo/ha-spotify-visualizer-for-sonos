@@ -1,5 +1,13 @@
 import type { Hass, Item } from "../types";
 import { presets } from "../visualizers/registry";
+import {
+  DEFAULT_THEME,
+  isThemeId,
+  themes,
+  type ThemeId,
+} from "../themes/registry";
+
+export { themes, type ThemeId };
 
 const key = "spotify-sonos-card:";
 export function read(keyName: string) {
@@ -33,6 +41,35 @@ export async function selectPreset(hass: Hass, id: string, helper?: string) {
       });
   } finally {
     save("preset", id);
+  }
+}
+
+export function themeId(
+  hass: Hass,
+  helper?: string,
+  configTheme?: ThemeId | string,
+): ThemeId {
+  if (isThemeId(configTheme)) return configTheme;
+  const global = helper ? hass.states[helper]?.state : undefined;
+  if (isThemeId(global)) return global;
+  const local = read("theme");
+  if (isThemeId(local)) return local;
+  return DEFAULT_THEME;
+}
+
+export async function selectTheme(
+  hass: Hass,
+  id: ThemeId,
+  helper?: string,
+): Promise<void> {
+  try {
+    if (helper)
+      await hass.callService("input_select", "select_option", {
+        entity_id: helper,
+        option: id,
+      });
+  } finally {
+    save("theme", id);
   }
 }
 

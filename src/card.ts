@@ -4,9 +4,11 @@ import {
   validateConfig,
   type CardConfig,
   type Category,
+  type Entity,
   type Hass,
   type Item,
   type Queue,
+  type ThemeId,
 } from "./types";
 import { styles } from "./styles/card.styles";
 import { playback, type Playback } from "./state/hybrid-store";
@@ -29,7 +31,10 @@ import {
   recordRecentPlaylist,
   saveSleepEnds,
   selectPreset,
+  selectTheme,
+  themeId,
 } from "./state/preferences";
+import { ensureDarkTechnicalFonts } from "./themes/fonts";
 import { KioskController } from "./controllers/kiosk-controller";
 import { MediaEnrichmentController } from "./controllers/media-enrichment-controller";
 import { icon } from "./components/icons";
@@ -37,7 +42,7 @@ import { nowPlayingView, type Panel } from "./components/now-playing-view";
 import { overlayShell } from "./components/overlays/overlay-shell";
 import { searchOverlay } from "./components/overlays/search-overlay";
 import { speakersOverlay } from "./components/overlays/speakers-overlay";
-import { visualizerOverlay } from "./components/overlays/visualizer-overlay";
+import { appearanceOverlay } from "./components/overlays/appearance-overlay";
 import { queueOverlay } from "./components/overlays/queue-overlay";
 import { sleepOverlay } from "./components/overlays/sleep-overlay";
 
@@ -102,6 +107,8 @@ export class SpotifySonosCard extends LitElement {
   private quickPlayLoadedAt = 0;
   private quickPlayLoading = false;
   private sleepEnds = new Map<string, number>();
+  private themeOverride?: ThemeId;
+  private lastThemeHelperEntity?: Entity;
   private kiosk = new KioskController(this, () => {
     if (this.panel) this.close();
     this.menuOpen = false;
@@ -170,6 +177,8 @@ export class SpotifySonosCard extends LitElement {
     this.quickPlayLoadedAt = 0;
     this.quickPlayLoading = false;
     this.sleepEnds = readSleepEnds();
+    this.themeOverride = undefined;
+    this.lastThemeHelperEntity = undefined;
     this.metadataRefresh.clear();
     this.pendingMetadataTitle = undefined;
     this.resetTimeline();
@@ -235,6 +244,9 @@ export class SpotifySonosCard extends LitElement {
     ]);
     if (this.config.visualizer_select_entity) {
       watched.add(this.config.visualizer_select_entity);
+    }
+    if (this.config.theme_select_entity) {
+      watched.add(this.config.theme_select_entity);
     }
     for (const src of [prev, this.hass]) {
       const members = src.states[this.target]?.attributes.group_members;
@@ -812,7 +824,20 @@ export class SpotifySonosCard extends LitElement {
     return this.run(null, () => setMute(this.hass, current.room.ids, !muted));
   };
 
-  private overlay(p: Playback, preset: string) {
+  private resolveTheme(): ThemeId {
+    const helper = this.config.theme_select_entity;
+    const helperEntity = helper ? this.hass.states[helper] : undefined;
+    if (helper && helperEntity !== this.lastThemeHelperEntity) {
+      if (this.lastThemeHelperEntity !== undefined) {
+        this.themeOverride = undefined;
+      }
+      this.lastThemeHelperEntity = helperEntity;
+    }
+    if (this.themeOverride) return this.themeOverride;
+    return themeId(this.hass, helper, this.config.theme);
+  }
+
+  private overlay(p: Playback, preset: string, theme: ThemeId) {
     switch (this.panel) {
       case "search":
         return searchOverlay(
@@ -877,22 +902,36 @@ export class SpotifySonosCard extends LitElement {
             ),
           () => this.run("group", () => unjoinAll(this.hass, this.target)),
         );
-      case "visualizers":
-        return visualizerOverlay(preset, this.media.palette, (id) => {
-          const session = this.session;
-          return this.run(
-            "preset",
-            async () => {
-              await selectPreset(
-                this.hass,
-                id,
-                this.config.visualizer_select_entity,
-              );
-              if (this.session === session) this.close();
-            },
-            false,
-          );
-        });
+      case "appearance":
+        return appearanceOverlay(
+          theme,
+          preset,
+          this.media.palette,
+          (id) => {
+            this.themeOverride = id;
+            this.requestUpdate();
+            return this.run(
+              "theme",
+              () => selectTheme(this.hass, id, this.config.theme_select_entity),
+              false,
+            );
+          },
+          (id) => {
+            const session = this.session;
+            return this.run(
+              "preset",
+              async () => {
+                await selectPreset(
+                  this.hass,
+                  id,
+                  this.config.visualizer_select_entity,
+                );
+                if (this.session === session) this.close();
+              },
+              false,
+            );
+          },
+        );
       case "sleep":
         return sleepOverlay(
           this.setSleep,
@@ -1071,7 +1110,13 @@ export class SpotifySonosCard extends LitElement {
     const now = Date.now();
     const p = this.snapshot ?? this.computeState(now);
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
-    return html`<ha-card class=${this.kiosk.active ? "kiosk" : nothing}>
+    const theme = this.resolveTheme();
+    if (this.dataset.theme !== theme) this.dataset.theme = theme;
+    if (theme === "dark-technical") ensureDarkTechnicalFonts();
+    return html`<ha-card
+      data-theme=${theme}
+      class=${this.kiosk.active ? "kiosk" : nothing}
+    >
       ${nowPlayingView(
         p,
         this.media.displayArt,
@@ -1145,13 +1190,14 @@ export class SpotifySonosCard extends LitElement {
           menuOpen: this.menuOpen,
           sleepSeconds: this.getSleepSeconds(p.room.coordinator, now),
           quickPlay: this.quickPlay,
+          theme,
         },
       )}
       <div class="toast-stack">
         ${this.fallback?.coordinator === p.room.coordinator ? html`<p class="amber">Bounce failed · Using Sonos Local Queue</p>` : nothing}
         ${this.feedbackRegion(!this.panel)}
       </div>
-      ${this.panel ? overlayShell(this.panel, html`${this.feedbackRegion(true)}${this.overlay(p, preset)}`, this.close) : nothing}
+      ${this.panel ? overlayShell(this.panel, html`${this.feedbackRegion(true)}${this.overlay(p, preset, theme)}`, this.close) : nothing}
     </ha-card>`;
   }
 }

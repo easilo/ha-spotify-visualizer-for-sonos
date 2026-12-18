@@ -10,7 +10,13 @@ import {
 } from "../src/state/audio-features";
 import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
-import { read as readPref, selectPreset } from "../src/state/preferences";
+import {
+  read as readPref,
+  selectPreset,
+  selectTheme,
+  themeId,
+} from "../src/state/preferences";
+import { resolveVisualizerPalette } from "../src/themes/palette";
 import {
   command,
   group,
@@ -895,4 +901,91 @@ it("extracts recently played playlists from recent track contexts and hydrates m
   expect(
     callWS.mock.calls.filter((c) => c[0]?.service === "get_playlist"),
   ).toHaveLength(1);
+});
+
+it("validates theme and theme_select_entity config fields", () => {
+  expect(() => validateConfig({ ...config, theme: "album" })).not.toThrow();
+  expect(() =>
+    validateConfig({ ...config, theme: "dark-technical" }),
+  ).not.toThrow();
+  expect(() =>
+    validateConfig({
+      ...config,
+      theme_select_entity: "input_select.spotify_theme",
+    }),
+  ).not.toThrow();
+  expect(() =>
+    validateConfig({ ...config, theme: "neon" as CardConfig["theme"] }),
+  ).toThrow("Invalid theme.");
+  expect(() =>
+    validateConfig({ ...config, theme_select_entity: "sensor.theme" }),
+  ).toThrow("Invalid theme_select_entity.");
+  expect(() =>
+    validateConfig({ ...config, theme_select_entity: "" }),
+  ).toThrow("Invalid theme_select_entity.");
+});
+
+it("resolves themeId in order: config > helper > localStorage > default, falling through invalid values", async () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const helper = "input_select.card_theme";
+    expect(themeId(hass)).toBe("album");
+
+    storage.set("spotify-sonos-card:theme", "dark-technical");
+    expect(themeId(hass, helper)).toBe("dark-technical");
+
+    // Invalid localStorage falls through to default
+    storage.set("spotify-sonos-card:theme", "invalid");
+    expect(themeId(hass, helper)).toBe("album");
+
+    // Helper overrides localStorage
+    storage.set("spotify-sonos-card:theme", "album");
+    hass.states[helper] = { state: "dark-technical", attributes: {} };
+    expect(themeId(hass, helper)).toBe("dark-technical");
+
+    // Invalid helper falls through to localStorage
+    storage.set("spotify-sonos-card:theme", "dark-technical");
+    hass.states[helper] = { state: "unknown", attributes: {} };
+    expect(themeId(hass, helper)).toBe("dark-technical");
+
+    // Config wins over helper and localStorage
+    hass.states[helper] = { state: "album", attributes: {} };
+    expect(themeId(hass, helper, "dark-technical")).toBe("dark-technical");
+
+    // selectTheme calls input_select.select_option and saves to localStorage even if service fails
+    await selectTheme(hass, "dark-technical", helper);
+    expect(callService).toHaveBeenCalledWith("input_select", "select_option", {
+      entity_id: helper,
+      option: "dark-technical",
+    });
+    expect(readPref("theme")).toBe("dark-technical");
+
+    callService.mockRejectedValueOnce(new Error("offline"));
+    await expect(selectTheme(hass, "album", helper)).rejects.toThrow("offline");
+    expect(readPref("theme")).toBe("album");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("resolves visualizer palette for album vs dark-technical themes", () => {
+  const albumPalette = {
+    primary: "hsl(340 85% 58%)",
+    secondary: "hsl(10 90% 72%)",
+    glow: "hsl(340 90% 56% / .40)",
+    surface: "#0d0d16",
+  };
+  expect(resolveVisualizerPalette(albumPalette, "album")).toBe(albumPalette);
+  const darkTech = resolveVisualizerPalette(albumPalette, "dark-technical");
+  expect(darkTech.surface).toBe("#05070a");
+  expect(darkTech.primary).not.toBe(albumPalette.primary);
+  expect(darkTech.primary).toMatch(/^#[0-9a-f]{6}$/);
+  expect(darkTech.secondary).toMatch(/^#[0-9a-f]{6}$/);
+  expect(darkTech.glow).toContain("0.22");
 });

@@ -5,6 +5,7 @@ const gradientCache = new WeakMap<
   {
     base: number;
     background: boolean;
+    metallic: boolean;
     primary: string;
     secondary: string;
     grad: CanvasGradient;
@@ -32,23 +33,34 @@ export const mirroredBars: VisualizerPlugin = {
       }
       ctx.stroke();
     }
+    const metallic = !!p.metallic;
     let cached = gradientCache.get(ctx);
     if (
       !cached ||
       cached.base !== base ||
       cached.background !== bg ||
+      cached.metallic !== metallic ||
       cached.primary !== p.primary ||
       cached.secondary !== p.secondary
     ) {
       const grad = bg
         ? ctx.createLinearGradient(0, base * 0.15, 0, base * 1.85)
         : ctx.createLinearGradient(0, 0, 0, base);
-      grad.addColorStop(0, p.secondary);
-      grad.addColorStop(bg ? 0.5 : 1, p.primary);
-      if (bg) grad.addColorStop(1, p.secondary);
+      if (metallic && bg) {
+        grad.addColorStop(0, p.secondary);
+        grad.addColorStop(0.24, "#cfd9e4");
+        grad.addColorStop(0.5, p.primary);
+        grad.addColorStop(0.76, "#cfd9e4");
+        grad.addColorStop(1, p.secondary);
+      } else {
+        grad.addColorStop(0, p.secondary);
+        grad.addColorStop(bg ? 0.5 : 1, p.primary);
+        if (bg) grad.addColorStop(1, p.secondary);
+      }
       cached = {
         base,
         background: bg,
+        metallic,
         primary: p.primary,
         secondary: p.secondary,
         grad,
@@ -61,6 +73,18 @@ export const mirroredBars: VisualizerPlugin = {
       for (let i = 0; i < 64; i++) {
         const barH = Math.max(2, bands[i] * maxHalf);
         ctx.fillRect(step * (i + 0.2), base - barH, step * 0.6, barH * 2);
+      }
+      if (metallic) {
+        const capH = 3;
+        ctx.fillStyle = p.secondary;
+        for (let i = 0; i < 64; i++) {
+          const barH = Math.max(2, bands[i] * maxHalf);
+          if (barH <= capH) continue;
+          const x = step * (i + 0.2);
+          const bw = step * 0.6;
+          ctx.fillRect(x, base - barH, bw, capH);
+          ctx.fillRect(x, base + barH - capH, bw, capH);
+        }
       }
       return;
     }

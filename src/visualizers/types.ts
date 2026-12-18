@@ -7,6 +7,7 @@ export interface VisualizerPalette {
   tint?: string; // deep dark card glass tint derived from album art
   border?: string; // subtle album-tinted card border
   surface: string; // dark canvas backdrop
+  metallic?: boolean; // enable metallic chrome specular highlights
 }
 
 export interface VisualizerFrame {

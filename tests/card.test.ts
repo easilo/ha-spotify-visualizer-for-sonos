@@ -271,7 +271,7 @@ it("always follows album cover colors without hot pink lock and updates both hos
     });
     data = new Uint8ClampedArray([0, 0, 255, 255]);
   }
-  button("Audio visualizer").click();
+  button("Appearance").click();
   await card.updateComplete;
   expect(root.textContent).not.toContain("Hot pink");
   expect(root.textContent).not.toContain("Dynamic album colors");
@@ -1259,7 +1259,7 @@ it("toggles overflow menu, opens overlay with drag handle, and closes on Escape"
   await card.updateComplete;
   const vizItem = Array.from(
     root.querySelectorAll<HTMLButtonElement>('.more-menu [role="menuitem"]'),
-  ).find((b) => b.textContent?.includes("Audio visualizer"))!;
+  ).find((b) => b.textContent?.includes("Appearance"))!;
   vizItem.click();
   await card.updateComplete;
   expect(root.querySelector(".more-menu")).toBeNull();
@@ -1411,4 +1411,66 @@ it("disables Group all when all speakers are joined and shows volume percent and
   expect(groupAllBtn.disabled).toBe(true);
   expect(root.textContent).toContain("45%");
   expect(root.textContent).toContain("Bath · Unavailable");
+});
+
+it("applies default album theme, respects YAML theme, and switches live via Appearance overlay with helper sync", async () => {
+  expect(card.dataset.theme).toBe("album");
+  expect(root.querySelector("ha-card")!.getAttribute("data-theme")).toBe("album");
+
+  const helper = "input_select.card_theme";
+  hass.states[helper] = { state: "album", attributes: {} };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    theme_select_entity: helper,
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  button("Appearance").click();
+  await card.updateComplete;
+  const themeButtons = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".theme-option"),
+  );
+  expect(themeButtons).toHaveLength(2);
+  expect(themeButtons[0]!.getAttribute("aria-pressed")).toBe("true");
+  expect(themeButtons[1]!.getAttribute("aria-pressed")).toBe("false");
+
+  themeButtons[1]!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+  expect(root.querySelector("ha-card")!.getAttribute("data-theme")).toBe(
+    "dark-technical",
+  );
+  expect(root.querySelector("dialog")).toBeTruthy();
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBe("dark-technical");
+  expect(callService).toHaveBeenCalledWith("input_select", "select_option", {
+    entity_id: helper,
+    option: "dark-technical",
+  });
+  expect(
+    (root.querySelector("sonos-visualizer-canvas") as unknown as { theme: string })
+      .theme,
+  ).toBe("dark-technical");
+
+  // External helper update from another tablet syncs the card
+  hass.states = { ...hass.states, [helper]: { state: "album", attributes: {} } };
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  // Explicit YAML theme wins on load
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    theme: "dark-technical",
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
 });

@@ -1,6 +1,6 @@
 import "./src/index";
 import type { SpotifySonosCard } from "./src/card";
-import type { CardConfig, Hass } from "./src/types";
+import type { CardConfig, Hass, ThemeId } from "./src/types";
 import { parse } from "yaml";
 import example from "./ha-config/example-card.yaml?raw";
 
@@ -17,6 +17,7 @@ const songs = [
   ["Northbound", "Lime", 85],
 ] as const;
 const artwork = document.querySelector<HTMLSelectElement>("#artwork")!;
+const themeSelect = document.querySelector<HTMLSelectElement>("#theme");
 const catalog = songs.map(([name, color, hue], i) => {
   const option = document.createElement("option");
   option.textContent = color;
@@ -209,7 +210,17 @@ const hass: Hass = {
     return { response: { result } };
   },
 };
-card.setConfig(config);
+const initialTheme: ThemeId =
+  themeSelect?.value === "album" ? "album" : "dark-technical";
+card.setConfig({ ...config, theme: initialTheme });
+if (themeSelect) {
+  themeSelect.value = initialTheme;
+  themeSelect.onchange = () => {
+    const next = themeSelect.value === "album" ? "album" : "dark-technical";
+    card.setConfig({ ...config, theme: next });
+    sync();
+  };
+}
 document
   .querySelectorAll("button")
   .forEach((btn) => (btn.onclick = () => show(btn.textContent!)));

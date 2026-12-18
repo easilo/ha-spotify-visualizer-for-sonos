@@ -2,6 +2,8 @@ import { LitElement, css, html } from "lit";
 import { neutral } from "../state/color-extractor";
 import type { TrackAudioFeatures } from "../state/audio-features";
 import type { VisualizerPalette } from "../visualizers/types";
+import type { ThemeId } from "../themes/registry";
+import { resolveVisualizerPalette } from "../themes/palette";
 import { AudioSynth } from "../visualizers/audio-synth";
 import { createPreset } from "../visualizers/registry";
 
@@ -26,6 +28,7 @@ export class VisualizerCanvas extends LitElement {
     position: { attribute: false },
     features: { attribute: false },
     palette: { attribute: false },
+    theme: { attribute: false },
     suspended: { attribute: false },
   };
   declare preset: string;
@@ -38,6 +41,7 @@ export class VisualizerCanvas extends LitElement {
   declare position: number | undefined;
   declare features: TrackAudioFeatures | null;
   declare palette: VisualizerPalette;
+  declare theme: ThemeId;
   declare suspended: boolean;
   private frame = 0;
   private last = 0;
@@ -65,6 +69,7 @@ export class VisualizerCanvas extends LitElement {
     this.position = undefined;
     this.features = null;
     this.palette = neutral;
+    this.theme = "album";
     this.suspended = false;
   }
 
@@ -89,6 +94,7 @@ export class VisualizerCanvas extends LitElement {
       changed.has("seed") ||
       changed.has("features") ||
       changed.has("palette") ||
+      changed.has("theme") ||
       changed.has("preview") ||
       changed.has("background")
     ) {
@@ -274,11 +280,12 @@ export class VisualizerCanvas extends LitElement {
       this.plugin = createPreset(this.preset);
       this.presetId = this.preset;
     }
+    const activePalette = resolveVisualizerPalette(this.palette, this.theme);
     const f = this.synth.next(
       this.last ? (now - this.last) / 1000 : 1 / 60,
       this.playing,
       this.volume,
-      this.palette,
+      activePalette,
       {
         features: this.features,
         muted: this.muted,
@@ -292,7 +299,7 @@ export class VisualizerCanvas extends LitElement {
     if (this.background) {
       ctx.clearRect(0, 0, this.width + 1, this.height + 1);
     } else {
-      ctx.fillStyle = this.palette.surface;
+      ctx.fillStyle = activePalette.surface;
       ctx.fillRect(0, 0, this.width + 1, this.height + 1);
     }
     this.plugin.render(ctx, this.width, this.height, f);

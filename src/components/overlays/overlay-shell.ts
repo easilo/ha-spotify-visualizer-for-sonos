@@ -7,8 +7,15 @@ const titles: Record<Panel, string> = {
   search: "Search Spotify",
   queue: "Up next",
   speakers: "Speakers & groups",
-  visualizers: "Audio visualizer",
+  appearance: "Appearance",
   sleep: "Sleep timer",
+};
+const indices: Record<Panel, string> = {
+  search: "01",
+  queue: "02",
+  speakers: "03",
+  appearance: "04",
+  sleep: "05",
 };
 export function overlayShell(
   panel: Panel,
@@ -50,7 +57,7 @@ export function overlayShell(
           delete (e.currentTarget as HTMLElement).dataset.y;
         }}
       >
-        <h2 id="overlay-title">${titles[panel]}</h2>
+        <h2 id="overlay-title"><span class="overlay-index" aria-hidden="true">${indices[panel]} /</span>${titles[panel]}</h2>
         <span class="drag-handle" aria-hidden="true"></span>
         <button aria-label="Close" @click=${close}>${icon(mdiClose)}</button>
       </header>

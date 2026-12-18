@@ -38,8 +38,12 @@ it("starts the demo, opens the preset picker and switches simulated sources", as
     colors.add(scorePalette(ctx.getImageData(0, 0, 24, 24).data).primary);
   }
   expect(colors.size).toBe(8);
-  root.querySelector<HTMLButtonElement>('[aria-label="Audio visualizer"]')!.click();
+  const themeSelect = document.querySelector<HTMLSelectElement>("#theme")!;
+  expect(themeSelect.value).toBe("dark-technical");
+  expect(card.dataset.theme).toBe("dark-technical");
+  root.querySelector<HTMLButtonElement>('[aria-label="Appearance"]')!.click();
   await card.updateComplete;
+  expect(root.querySelectorAll(".theme-option")).toHaveLength(2);
   expect(root.querySelectorAll(".previews button")).toHaveLength(6);
   root.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
   const controls = document.querySelectorAll("button");

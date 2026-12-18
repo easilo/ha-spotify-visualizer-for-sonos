@@ -31,6 +31,7 @@ export function idleView(
 ) {
   return html`<div class="idle">
     ${art ? html`<img src=${art} alt="" @error=${() => artError?.()} />` : nothing}
+    <div class="idle-wordmark" aria-hidden="true">SPOTIFY / SONOS</div>
     ${unavailable ? html`<strong>Speaker unavailable</strong>` : html`<button class="primary" @click=${search}>${icon(mdiMagnify)}Search Spotify</button>`}
     ${!unavailable && onPlay ? quickPlayShelf(quickPlay, onPlay) : nothing}
   </div>`;

@@ -8,7 +8,7 @@ In Home Assistant, Sonos and Spotify are split across two integrations: Sonos ex
 
 ## Features
 
-- Full-bleed background audio visualizer (6 presets) with album-art color extraction and large centered cover art.
+- Full-bleed background audio visualizer (6 presets) with two visual themes: **Album** (colors extracted from cover art) and **Dark Technical** (near-black blueprint grid with chrome/steel accents and monospace labels).
 - Unified Sonos + SpotifyPlus playback state with timeline sync across pauses, resumes, and external Spotify app seeks.
 - Automated Spotify Connect handoff for waking sleeping Sonos speakers, with automatic Sonos local-queue fallback.
 - Spotify search (tracks, albums, artists, playlists), recently played playlists, **Up next** queue viewer, and **Add to queue** for tracks.
@@ -31,17 +31,28 @@ Without librespot auth or `HA Bounce`, already-active Spotify Connect sessions s
 
 ### Optional
 - **Internet access to `api.reccobeats.com`** for per-track audio features (tempo, energy, loudness, danceability, acousticness, speechiness). Set `audio_features_lookup: false` on offline networks to use the deterministic fallback without making external requests.
-- **An `input_select` helper** to sync the chosen visualizer style across multiple tablets. Without it, each browser saves its choice in `localStorage`.
+- **Optional `input_select` helpers** to sync the chosen visualizer style (`visualizer_select_entity`) or visual theme (`theme_select_entity`) across multiple tablets. Without them, each browser saves its choices in `localStorage`.
 
 ## How it works
 
 ### Controls and layout
 - **Full-bleed visualizer and album colors:** The active cover art is centered over the visualizer background. Card tint, glow, border, and visualizer colors are extracted from the current artwork.
-- **Top bar:** Shows the active source pill (`Spotify`, `Sonos`, `Sonos · <source>`, or amber `Local Queue`) on the left, and buttons on the right for **Search Spotify**, **Up next**, **Audio visualizer**, **Speakers & groups** (with active room name and grouped room count), **Sleep timer** (with live countdown when active), and **Fullscreen**.
+- **Top bar:** Shows the active source pill (`Spotify`, `Sonos`, `Sonos · <source>`, or amber `Local Queue`) on the left, and buttons on the right for **Search Spotify**, **Up next**, **Appearance** (theme & visualizer picker), **Speakers & groups** (with active room name and grouped room count), **Sleep timer** (with live countdown when active), and **Fullscreen**.
 - **Search and recently played playlists:** Opening Search shows recently played playlists in rows (read from SpotifyPlus playback history, matched against your saved playlists, and merged with recent plays from this browser). Under **Tracks**, tap `+` to add a song to the active Spotify Connect queue.
 - **Speakers and groups:** Switch the active room, join or unjoin individual speakers, use **Group all** / **Unjoin all**, and adjust individual or group volume. The group slider applies the same volume delta to every speaker in the group within `0–100%`.
 - **Sleep timer:** Choose a preset (`15`, `30`, `45`, or `60 min`) or enter a custom duration (`1–120 min`, Sonos maximum is 7200 seconds).
 - **Fullscreen kiosk:** Uses native browser fullscreen on desktop and a CSS viewport overlay on touch devices to avoid tablet WebView keyboard lockups.
+
+### Themes
+Two visual themes are built in:
+- **`album`** (default): Extracts accent, tint, glow, and visualizer colors from the active cover art.
+- **`dark-technical`**: Near-black blueprint grid with chrome silver display type, monospace technical labels, hairline borders, and a chrome/steel visualizer palette with a subtle low-alpha album-art tint. Display and monospace font subsets are bundled inline for offline LAN dashboards.
+
+![Spotify Sonos Card — Dark Technical theme](docs/screenshot-dark-technical.png)
+
+Switch themes live from the **Appearance** overlay in the top bar (saved per browser in `localStorage`), set `theme: dark-technical` in card YAML to choose a default, or configure `theme_select_entity` with an `input_select` helper containing options `album` and `dark-technical` to sync the active theme across tablets.
+
+Resolution order: YAML `theme` → `theme_select_entity` state → `localStorage` → `album`.
 
 ### Visualizer behavior
 Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
@@ -83,6 +94,8 @@ type: custom:spotify-sonos-card
 spotifyplus_entity: media_player.spotifyplus_yourname
 bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
+# theme: album # album | dark-technical
+# theme_select_entity: input_select.spotify_card_theme
 # visualizer_select_entity: input_select.spotify_visualizer_style
 # audio_features_lookup: true
 default_speaker: media_player.living_room_sonos
@@ -96,7 +109,7 @@ speakers:
     label: "Kitchen"
 ```
 
-To sync the visualizer style across devices, create an `input_select` helper with the six preset IDs (`mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, `particle_dance`) and set `visualizer_select_entity`.
+To sync the visualizer style across devices, create an `input_select` helper with the six preset IDs (`mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, `particle_dance`) and set `visualizer_select_entity`. To sync the theme across devices, create an `input_select` helper with options `album` and `dark-technical` and set `theme_select_entity`.
 
 ## Local development
 

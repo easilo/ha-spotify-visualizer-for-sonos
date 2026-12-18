@@ -4,7 +4,7 @@ import {
   mdiMagnify,
   mdiPlaylistMusic,
   mdiSpeakerMultiple,
-  mdiWaveform,
+  mdiPalette,
   mdiMusic,
   mdiPlay,
   mdiPause,
@@ -22,7 +22,7 @@ import {
   mdiPlus,
   mdiDotsVertical,
 } from "@mdi/js";
-import type { Item } from "../types";
+import type { Item, ThemeId } from "../types";
 import type { Playback } from "../state/hybrid-store";
 import type { TrackAudioFeatures } from "../state/audio-features";
 import type { VisualizerPalette } from "../visualizers/types";
@@ -30,7 +30,7 @@ import { idleView } from "./idle-view";
 import { icon } from "./icons";
 import { formatClock } from "./format";
 
-export type Panel = "search" | "queue" | "speakers" | "visualizers" | "sleep";
+export type Panel = "search" | "queue" | "speakers" | "appearance" | "sleep";
 export interface Actions {
   open: (panel: Panel) => void;
   command: (service: string, data?: Record<string, unknown>) => void;
@@ -51,6 +51,7 @@ export interface NowPlayingOptions {
   menuOpen?: boolean;
   sleepSeconds?: number;
   quickPlay?: Item[];
+  theme?: ThemeId;
 }
 const VOLUME_STEP = 0.05;
 
@@ -71,6 +72,7 @@ export function nowPlayingView(
     menuOpen = false,
     sleepSeconds = 0,
     quickPlay = [],
+    theme = "album",
   } = options;
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
@@ -117,6 +119,7 @@ export function nowPlayingView(
         .position=${position}
         .features=${features}
         .preset=${preset}
+        .theme=${theme}
         .suspended=${suspended}
         .background=${true}
       ></sonos-visualizer-canvas>
@@ -139,10 +142,11 @@ export function nowPlayingView(
         </button>
         <button
           class="secondary-action"
-          aria-label="Audio visualizer"
-          @click=${() => a.open("visualizers")}
+          aria-label="Appearance"
+          title="Appearance"
+          @click=${() => a.open("appearance")}
         >
-          ${icon(mdiWaveform)}
+          ${icon(mdiPalette)}
         </button>
         <button
           class="speakers-btn"
@@ -185,10 +189,10 @@ export function nowPlayingView(
                     role="menuitem"
                     @click=${() => {
                       a.closeMenu?.();
-                      a.open("visualizers");
+                      a.open("appearance");
                     }}
                   >
-                    ${icon(mdiWaveform)}Audio visualizer
+                    ${icon(mdiPalette)}Appearance
                   </button>
                   <button
                     role="menuitem"
