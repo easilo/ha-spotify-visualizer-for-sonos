@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -48,11 +50,27 @@ jobs:
             TAG="v${MAJOR_MINOR}.${GITHUB_RUN_NUMBER}"
           fi
 
+          PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          {
+            echo "## Changes"
+            echo ""
+            if [[ -n "${PREV_TAG}" ]]; then
+              git log "${PREV_TAG}..${GITHUB_SHA}" --no-merges --pretty=format:"- %s (%h)"
+              echo ""
+              echo ""
+              echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+            else
+              git log -n 20 --no-merges --pretty=format:"- %s (%h)"
+              echo ""
+            fi
+          } > release-notes.md
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/spotify-sonos-card.js --clobber
+            gh release edit "${TAG}" --notes-file release-notes.md
           else
             gh release create "${TAG}" dist/spotify-sonos-card.js \
               --title "${TAG}" \
-              --generate-notes \
+              --notes-file release-notes.md \
               --target "${GITHUB_SHA}"
           fi
