@@ -1,43 +1,94 @@
 # Spotify Sonos Card
 
-Run `npm ci` and `npm run dev` to try the card in a local demo. Open the address Vite prints. Use Node.js 24 or newer.
+A Home Assistant Lovelace dashboard card for controlling Spotify playback on Sonos speakers, built for wall panels, tablets, and desktop browsers.
 
-The demo uses simulated rooms and a small fictional music catalog. Use **Album color** to switch between eight covers. The card theme, controls and visualizer always follow the active artwork. Search for `Neon` to try playback. The source buttons switch between Spotify, TV, idle and local queue. No commands go to your speakers.
+![Spotify Sonos Card](docs/screenshot.png)
 
-## Build and test
+## Requirements
 
-1. Run `npm test` for the state, service, canvas and card tests.
-2. Run `npm run build` to type-check the project and generate `dist/spotify-sonos-card.js`. Only that JavaScript module goes on Home Assistant.
+### Required
+- **Home Assistant 2025.4 or newer** (required for variable scoping in `ha-config/scripts.yaml`).
+- **Sonos integration** (built-in) for transport, volume, mute, grouping, and sleep timers.
+- **SpotifyPlus integration** with a **Spotify Premium** account for search, Up Next queue, favorites, recently played playlists, and Spotify Connect transfers.
+- **SpotifyPlus Desktop Player OAuth2 + librespot** configured so SpotifyPlus can wake and transfer to Sonos rooms. See the [SpotifyPlus Desktop Player guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-desktop-player-authentication-configuration) and [librespot setup guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-connect-addon-librespot-support).
+- **A muted Spotify Connect receiver** (default name `HA Bounce`, such as the HA OS Spotify Connect app) to wake sleeping Sonos speakers when starting playback cold.
 
-The six visualizers shape motion from track audio features (tempo, energy, loudness, danceability, acousticness and speechiness) fetched from `https://api.reccobeats.com/v1/audio-features` and cached in `sessionStorage`, combined with playback position, volume and mute state. Unindexed tracks, non-Spotify sources, offline environments and `audio_features_lookup: false` fall back to a deterministic seeded profile. Muted groups, zero volume and near-silent tracks settle to a flat line. Animation stops when the display is hidden, behind a dialog or settled. They do not use a microphone or analyze the audio stream. Tap the visualizer header to pick a style. Tap the room name for grouping and volume.
+### Optional
+- **Internet access to `api.reccobeats.com`** for per-track audio features (tempo, energy, loudness, danceability, acousticness, speechiness). Set `audio_features_lookup: false` on offline networks to use the deterministic fallback without making external requests.
+- **An `input_select` helper** to sync the chosen visualizer style across multiple tablets. Without it, each browser saves its choice in `localStorage`.
 
-## Tablet controls
+## How it works
 
-- Tap a favorite playlist or recent track to play it from the idle screen or an empty search. The card loads the shelf on first use.
-- Tap the speaker icon to mute the group. Open the room list to mute one room, **Group all** available rooms or **Unjoin all**. The group slider adds the same volume change to each room, within its limits.
-- Choose **Sleep timer** for 15, 30 or 60 minutes. Sonos runs the timer. The countdown reflects commands from this card and may differ after a reload or changes in another app.
-- Select **Fullscreen** for kiosk mode. If the browser blocks fullscreen, the card fills the dashboard viewport.
+### Controls and layout
+- **Full-bleed visualizer and album colors:** The active cover art is centered over the visualizer background. Card tint, glow, border, and visualizer colors are extracted from the current artwork.
+- **Top bar:** Shows the active source pill (`Spotify`, `Sonos`, `Sonos · <source>`, or amber `Local Queue`) on the left, and buttons on the right for **Search Spotify**, **Up next**, **Audio visualizer**, **Speakers & groups** (with active room name and grouped room count), **Sleep timer** (with live countdown when active), and **Fullscreen**.
+- **Search and recently played playlists:** Opening Search shows recently played playlists in rows (read from SpotifyPlus playback history, matched against your saved playlists, and merged with recent plays from this browser). Under **Tracks**, tap `+` to add a song to the active Spotify Connect queue.
+- **Speakers and groups:** Switch the active room, join or unjoin individual speakers, use **Group all** / **Unjoin all**, and adjust individual or group volume. The group slider applies the same volume delta to every speaker in the group within `0–100%`.
+- **Sleep timer:** Choose a preset (`15`, `30`, `45`, or `60 min`) or enter a custom duration (`1–120 min`, Sonos maximum is 7200 seconds).
+- **Fullscreen kiosk:** Uses native browser fullscreen on desktop and a CSS viewport overlay on touch devices to avoid tablet WebView keyboard lockups.
 
-## Install via HACS or manually on Home Assistant OS
+### Visualizer behavior
+Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
 
-For HACS, add this repository as a custom Dashboard repository. Release maintainers must attach `spotify-sonos-card.js` to each GitHub Release. For manual installation, follow all five steps below. With HACS, skip step 3.
+The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
 
-1. Set up native Sonos and SpotifyPlus with Spotify Premium. Complete the SpotifyPlus desktop player OAuth2 setup for Sonos transfers. Configure the Spotify Connect app as a muted receiver named `HA Bounce`. Confirm it is muted before testing playback.
-2. Merge the top-level entry in [ha-config/scripts.yaml](ha-config/scripts.yaml) into your scripts and reload scripts. Preserve existing entries. The script checks the requested URI and device before transferring. SpotifyPlus needs its separate librespot authorization to wake a sleeping bounce receiver.
-3. Copy the built module to `/config/www/spotify-sonos-card.js`. Add `/local/spotify-sonos-card.js?v=1` as a JavaScript module in dashboard resources. Increment `v` when replacing the bundle.
-4. Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual card. Replace the sample entity IDs, labels and Spotify Connect device names. Include every possible group coordinator. For a wall display, put the card alone in a panel view.
-5. To sync visualizers across devices, create an input select with the options `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form` and `particle_dance`. Uncomment `visualizer_select_entity` and set its entity ID. Otherwise the preset is saved in the current browser.
+### Spotify Connect handoff and fallback
+When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:
+1. **Already active:** Starts the track, album, artist, or playlist directly on Sonos.
+2. **Cold start (sleeping speaker):** Starts playback on the muted `HA Bounce` receiver, verifies the requested URI is playing, and transfers the session to the Sonos coordinator.
+3. **Fallback:** If verification fails for a track, album, or playlist, the script pauses `HA Bounce` and queues the Spotify URI directly on Sonos (`sonos_local_queue`), showing an amber `Local Queue` badge. Artist URIs retry Spotify Connect directly because Sonos share links do not support artist contexts.
 
-## SpotifyPlus handoff
+When Sonos is playing a non-Spotify source (such as TV/HDMI or AirPlay), the card switches to Sonos transport controls and disables Spotify-only actions (**Up next**, **Shuffle**, **Repeat**).
 
-Use the [Desktop Player authorization guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-desktop-player-authentication-configuration) for Sonos and the [librespot setup guide](https://github.com/thlucas1/homeassistantcomponent_spotifyplus/wiki/Device-Configuration-Options#spotify-connect-addon-librespot-support) for unattended receiver activation. Keep credentials outside the repository. A cold start first verifies the requested media on the muted receiver, then transfers to the Sonos coordinator and checks live playback. An existing native session skips the receiver. If verification fails, the card supplies the coordinator’s `sonos_entity_id` so Sonos can queue the track, album or playlist locally. Artist contexts and older callers without a Sonos entity use a direct Spotify Connect retry. The script verifies the retry before reporting success.
+## Installation
 
-## Checks before household use
+### 1. Install the card
 
-- With a sleeping room selected, play a search result. Verify the room in the Spotify phone app and add a track there. Open **Up next** and verify the track appears within the configured polling interval.
-- Group two speakers. Check that transport targets the coordinator, volume scales both rooms and unjoining restores independent control.
-- Play TV or AirPlay audio. Check the source badge and disabled Spotify controls. Return to Spotify through search.
-- Verify transfer failure behavior and the amber warning on the actual hardware. The amber warning should appear only when the local queue takes over.
-- Check animation smoothness on the intended tablet. The canvas tests verify drawing at double resolution. Frame rate depends on the device.
+**HACS / Home Assistant Marketplace (recommended)**
+1. Open **HACS** (or **Settings → Marketplace**), open the top-right menu, and select **Custom repositories**.
+2. Add `https://github.com/easilo/ha-spotify-visualizer-for-sonos` with category **Dashboard**.
+3. Download **Spotify Sonos Card** and clear your browser or Companion App frontend cache.
 
-[SpotifyPlus fixtures](fixtures/spotifyplus-responses.json) contain selected fields from a real search, an empty queue and idle playback. Profile and device identifiers are excluded. Tests use synthetic data for populated queues and grouped speakers.
+**Manual installation**
+1. Download `spotify-sonos-card.js` from the latest [GitHub Release](https://github.com/easilo/ha-spotify-visualizer-for-sonos/releases) (or build it locally with `npm run build`).
+2. Copy it to `/config/www/spotify-sonos-card.js`.
+3. In **Settings → Dashboards → ⋮ → Resources**, add `/local/spotify-sonos-card.js?v=1` as a **JavaScript module**. Increment `v` whenever you replace the file.
+
+### 2. Add the playback script
+Merge the `spotify_play_on_sonos` entry from [ha-config/scripts.yaml](ha-config/scripts.yaml) into your Home Assistant `scripts.yaml` (preserving existing scripts), then reload scripts under **Developer Tools → YAML → Scripts**.
+
+Note: Home Assistant's UI Script Editor flattens YAML anchors on save; edit `scripts.yaml` in a file editor if you want to keep comments and anchors intact.
+
+### 3. Add the card to a dashboard
+Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual dashboard card and replace the entity IDs and Spotify Connect speaker names with yours. Include every Sonos speaker that can act as a group coordinator. For a wall tablet, place the card in a Panel view.
+
+```yaml
+type: custom:spotify-sonos-card
+spotifyplus_entity: media_player.spotifyplus_yourname
+bounce_script: script.spotify_play_on_sonos
+bounce_device_name: "HA Bounce"
+# visualizer_select_entity: input_select.spotify_visualizer_style
+# audio_features_lookup: true
+default_speaker: media_player.living_room_sonos
+poll_interval_seconds: 15
+speakers:
+  - entity_id: media_player.living_room_sonos
+    spotify_name: "Living Room"
+    label: "Living Room"
+  - entity_id: media_player.kitchen_sonos
+    spotify_name: "Kitchen"
+    label: "Kitchen"
+```
+
+To sync the visualizer style across devices, create an `input_select` helper with the six preset IDs (`mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, `particle_dance`) and set `visualizer_select_entity`.
+
+## Local development
+
+Requires Node.js 24 or newer.
+
+```bash
+npm ci
+npm run dev    # local interactive demo with simulated rooms and artwork
+npm test       # run Vitest unit and canvas tests
+npm run build  # type-check and build dist/spotify-sonos-card.js
+```
