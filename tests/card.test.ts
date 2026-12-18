@@ -110,7 +110,8 @@ it("stops animation while hidden and disconnects observers on removal", async ()
 });
 
 it("renders a real card and disables Spotify-only controls on TV", async () => {
-  expect(root.textContent).toContain("Spotify Connect");
+  expect(root.querySelector(".badge")!.textContent).toContain("Spotify");
+  expect(root.querySelector("footer")).toBeNull();
   button("Pause").click();
   expect(callService).toHaveBeenCalledWith("media_player", "media_play_pause", {
     entity_id: id,
@@ -268,7 +269,7 @@ it("always follows album cover colors without hot pink lock and updates both hos
     });
     data = new Uint8ClampedArray([0, 0, 255, 255]);
   }
-  root.querySelector<HTMLButtonElement>(".edge")!.click();
+  button("Audio visualizer").click();
   await card.updateComplete;
   expect(root.textContent).not.toContain("Hot pink");
   expect(root.textContent).not.toContain("Dynamic album colors");
@@ -317,7 +318,7 @@ it("steps group and speaker volume with minus and plus buttons", async () => {
     entity_id: id,
     volume_level: 0,
   });
-  root.querySelector<HTMLButtonElement>(".output")!.click();
+  button("Speakers & groups").click();
   await card.updateComplete;
   button("Den volume up").click();
   await vi.advanceTimersByTimeAsync(120);
@@ -467,38 +468,32 @@ it("clears features on non-Spotify source and skips fetch when audio_features_lo
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("shows Muted, Live, Paused, and Idle status pills and updates canvas muted state", async () => {
-  const statusPill = () =>
-    root.querySelector("button.edge span")?.textContent?.trim();
+it("renders visualizer in background mode without status label and updates canvas muted state", async () => {
   const canvas = () => root.querySelector("sonos-visualizer-canvas");
 
-  expect(statusPill()).toBe("Live");
-  expect(canvas()).toMatchObject({ muted: false });
+  expect(root.querySelector("button.edge")).toBeNull();
+  expect(canvas()).toMatchObject({ muted: false, background: true });
 
   hass.states[id]!.attributes.is_volume_muted = true;
   card.hass = { ...hass };
   await card.updateComplete;
-  expect(statusPill()).toBe("Muted");
   expect(canvas()).toMatchObject({ muted: true });
 
   hass.states[id]!.attributes.is_volume_muted = false;
   hass.states[id]!.attributes.volume_level = 0;
   card.hass = { ...hass };
   await card.updateComplete;
-  expect(statusPill()).toBe("Muted");
   expect(canvas()).toMatchObject({ muted: true });
 
   hass.states[id]!.attributes.volume_level = 0.25;
   hass.states[id]!.state = "paused";
   card.hass = { ...hass };
   await card.updateComplete;
-  expect(statusPill()).toBe("Paused");
   expect(canvas()).toMatchObject({ muted: false });
 
   hass.states[id]!.state = "idle";
   card.hass = { ...hass };
   await card.updateComplete;
-  expect(statusPill()).toBe("Idle");
   expect(canvas()).toMatchObject({ muted: false });
 });
 
@@ -682,7 +677,7 @@ it("resets palette to neutral on setConfig and changeRoom", async () => {
   );
 
   // changeRoom resets palette immediately
-  root.querySelector<HTMLButtonElement>(".output")!.click();
+  button("Speakers & groups").click();
   await card.updateComplete;
   const kitchenBtn = Array.from(
     root.querySelectorAll<HTMLButtonElement>(".room button"),
@@ -776,7 +771,7 @@ it("preserves seek drag position across 1s ticks and commits on change", async (
 });
 
 it("keeps dialog open when dragging from inside to backdrop and closes on backdrop click", async () => {
-  root.querySelector<HTMLButtonElement>(".output")!.click();
+  button("Speakers & groups").click();
   await card.updateComplete;
   const dialog = root.querySelector("dialog")!;
   const slider = root.querySelector<HTMLInputElement>(
@@ -813,7 +808,7 @@ it("toggles group mute and per-room mute", async () => {
     is_volume_muted: false,
   });
 
-  root.querySelector<HTMLButtonElement>(".output")!.click();
+  button("Speakers & groups").click();
   await card.updateComplete;
   button("Den unmute").click();
   expect(callService).toHaveBeenCalledWith("media_player", "volume_mute", {
@@ -840,7 +835,7 @@ it("groups all and unjoins all speakers from the speakers overlay", async () => 
   card.hass = { ...hass };
   await card.updateComplete;
 
-  root.querySelector<HTMLButtonElement>(".output")!.click();
+  button("Speakers & groups").click();
   await card.updateComplete;
   const groupAllBtn = Array.from(
     root.querySelectorAll<HTMLButtonElement>(".group-actions button"),
@@ -910,11 +905,9 @@ it("lazy-loads favorites and recent tracks into the search shelf once per sessio
   await card.updateComplete;
   expect(root.textContent).toContain("Morning Mix");
   expect(root.textContent).toContain("Recent Track");
+  expect(root.querySelectorAll("dialog .row")).toHaveLength(2);
 
-  const favBtn = Array.from(
-    root.querySelectorAll<HTMLButtonElement>("button"),
-  ).find((b) => b.textContent?.includes("Morning Mix"))!;
-  favBtn.click();
+  button("Play Morning Mix").click();
   await vi.advanceTimersByTimeAsync(0);
   expect(callWS).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -1017,13 +1010,31 @@ it("sets and clears the Sonos sleep timer", async () => {
   });
   expect(button("Sleep timer").getAttribute("aria-pressed")).toBe("true");
   await vi.advanceTimersByTimeAsync(1000);
-  expect(root.querySelector("footer")!.textContent).toContain("Sleep 14:59");
+  expect(button("Sleep timer").textContent).toContain("14:59");
 
   button("Sleep timer").click();
   await card.updateComplete;
-  const cancelBtn = Array.from(
-    root.querySelectorAll<HTMLButtonElement>(".sleep-grid button"),
-  ).find((b) => b.textContent?.trim() === "Cancel timer")!;
+  expect(root.querySelector(".sleep-active")!.textContent).toContain("14:59");
+
+  // Custom timer input (clamped to 120 min max)
+  const customInput = root.querySelector<HTMLInputElement>(
+    'input[name="minutes"]',
+  )!;
+  customInput.value = "25";
+  root
+    .querySelector<HTMLFormElement>("form.custom-sleep")!
+    .dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("sonos", "set_sleep_timer", {
+    entity_id: id,
+    sleep_time: 1500,
+  });
+
+  button("Sleep timer").click();
+  await card.updateComplete;
+  const cancelBtn = root.querySelector<HTMLButtonElement>(".cancel-sleep")!;
+  expect(cancelBtn.disabled).toBe(false);
   cancelBtn.click();
   await vi.advanceTimersByTimeAsync(0);
   await card.updateComplete;
@@ -1031,6 +1042,65 @@ it("sets and clears the Sonos sleep timer", async () => {
     entity_id: id,
   });
   expect(button("Sleep timer").getAttribute("aria-pressed")).toBe("false");
+
+  button("Sleep timer").click();
+  await card.updateComplete;
+  expect(root.querySelector<HTMLButtonElement>(".cancel-sleep")!.disabled).toBe(
+    true,
+  );
+});
+
+it("uses CSS-only kiosk and skips search auto-focus on touch devices", async () => {
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query.includes("pointer: coarse"),
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  try {
+    const reqFs = vi.fn().mockResolvedValue(undefined);
+    card.requestFullscreen = reqFs;
+    button("Fullscreen").click();
+    await card.updateComplete;
+    expect(card.hasAttribute("kiosk")).toBe(true);
+    expect(reqFs).not.toHaveBeenCalled();
+
+    button("Search Spotify").click();
+    await card.updateComplete;
+    await Promise.resolve();
+    const input = root.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(input.hasAttribute("autofocus")).toBe(false);
+    expect(input.getAttribute("inputmode")).toBe("search");
+    expect(root.activeElement).not.toBe(input);
+
+    button("Exit fullscreen").click();
+    await card.updateComplete;
+    expect(card.hasAttribute("kiosk")).toBe(false);
+    expect(root.querySelector("dialog")).toBeNull();
+  } finally {
+    window.matchMedia = origMatchMedia;
+  }
+});
+
+it("exits native fullscreen if a double-tap closes kiosk before requestFullscreen resolves", async () => {
+  let resolveFs!: () => void;
+  card.requestFullscreen = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveFs = resolve;
+      }),
+  );
+  const exitFs = vi.fn().mockResolvedValue(undefined);
+  document.exitFullscreen = exitFs;
+
+  button("Fullscreen").click();
+  await card.updateComplete;
+  button("Exit fullscreen").click();
+  await card.updateComplete;
+  resolveFs();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(exitFs).toHaveBeenCalledTimes(1);
 });
 
 it("debounces homeassistant.update_entity when SpotifyPlus metadata lags", async () => {

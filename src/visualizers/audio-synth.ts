@@ -6,6 +6,7 @@ export interface AudioSynthOptions {
   muted?: boolean;
   position?: number;
   preview?: boolean;
+  background?: boolean;
 }
 
 const IDLE_FLOOR = 0.08;
@@ -13,6 +14,7 @@ const SILENT_FLOOR = 0.005;
 const SETTLE_EPSILON = 0.002;
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, value));
 }
 
@@ -166,6 +168,7 @@ export class AudioSynth {
       bands: this.bands,
       palette,
       preview: options?.preview,
+      background: options?.background,
     };
   }
 }

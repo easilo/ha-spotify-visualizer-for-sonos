@@ -38,7 +38,7 @@ it("starts the demo, opens the preset picker and switches simulated sources", as
     colors.add(scorePalette(ctx.getImageData(0, 0, 24, 24).data).primary);
   }
   expect(colors.size).toBe(8);
-  root.querySelector<HTMLButtonElement>(".edge")!.click();
+  root.querySelector<HTMLButtonElement>('[aria-label="Audio visualizer"]')!.click();
   await card.updateComplete;
   expect(root.querySelectorAll(".previews button")).toHaveLength(6);
   root.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
@@ -48,10 +48,10 @@ it("starts the demo, opens the preset picker and switches simulated sources", as
   expect(root.textContent).toContain("Sonos · TV");
   controls[2].click();
   await card.updateComplete;
-  expect(root.textContent).toContain("Ready to play");
+  expect(root.textContent).toContain("Search Spotify");
   controls[3].click();
   await card.updateComplete;
-  expect(root.textContent).toContain("Sonos Local Queue");
+  expect(root.textContent).toContain("Local Queue");
   card.remove();
   vi.restoreAllMocks();
 });

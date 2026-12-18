@@ -1,6 +1,7 @@
 spotify_play_on_sonos:
   alias: "Spotify Play on Sonos (Connect Bounce)"
-  mode: restart
+  mode: queued
+  max: 3
   fields:
     spotifyplus_entity:
       description: "SpotifyPlus media_player entity_id"
@@ -90,7 +91,8 @@ spotify_play_on_sonos:
                            or linked.uri | default('') == uri %}
                       {% else %}
                         {% set uri_match = context.uri | default('') == uri
-                           or (is_artist and not context.uri | default('', true)) %}
+                           or (is_artist and not context.uri | default('', true)
+                               and uri in (item.artists | default([], true) | map(attribute='uri') | list)) %}
                       {% endif %}
                       {{ state.device is mapping
                          and device_name | lower == expected | trim | lower
@@ -103,12 +105,31 @@ spotify_play_on_sonos:
               # Artist contexts require Spotify Connect.
               - if: "{{ fallback_sonos | length > 0 and not is_artist }}"
                 then:
+                  - if: "{{ not direct and not repeat.first }}"
+                    then:
+                      - action: spotifyplus.player_media_pause
+                        continue_on_error: true
+                        data:
+                          entity_id: "{{ spotifyplus_entity }}"
+                          device_id: "{{ receiver }}"
+                  - if: "{{ use_shuffle and not is_track }}"
+                    then:
+                      - action: media_player.shuffle_set
+                        continue_on_error: true
+                        target:
+                          entity_id: "{{ fallback_sonos }}"
+                        data:
+                          shuffle: true
                   - action: media_player.play_media
                     target:
                       entity_id: "{{ fallback_sonos }}"
                     data:
                       media_content_id: "{{ uri }}"
                       media_content_type: music
+                  - action: homeassistant.update_entity
+                    continue_on_error: true
+                    target:
+                      entity_id: "{{ spotifyplus_entity }}"
                   - variables:
                       sync_result:
                         mode: sonos_local_queue

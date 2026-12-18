@@ -34,7 +34,7 @@ export const styles = css`
         var(--accent-glow-secondary, transparent),
         transparent 68%
       ),
-      var(--accent-tint, rgba(12, 12, 23, 0.8));
+      var(--accent-tint, rgba(12, 12, 23, 0.88));
     -webkit-backdrop-filter: blur(28px) saturate(150%);
     backdrop-filter: blur(28px) saturate(150%);
     box-shadow:
@@ -53,54 +53,64 @@ export const styles = css`
     --ha-card-background: transparent;
     --ha-card-border-color: var(--accent-border, #ffffff2b);
     --ha-card-box-shadow: none;
-    display: block;
-    padding: clamp(16px, 3cqw, 36px);
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: clamp(440px, 68cqw, 560px);
+    padding: clamp(10px, 2cqw, 16px) clamp(12px, 2.4cqw, 20px)
+      clamp(12px, 2cqw, 16px);
     overflow: hidden;
   }
   :host(:fullscreen) ha-card,
   ha-card.kiosk {
-    display: flex;
-    flex-direction: column;
     height: 100%;
+    min-height: 0;
     border-radius: 0;
     border: none;
-    padding: clamp(16px, 3vw, 36px);
-    overflow: auto;
+    padding: clamp(12px, 2vw, 20px) clamp(14px, 2.5vw, 24px);
+    overflow: hidden;
   }
-  :host(:fullscreen) ha-card .main,
-  ha-card.kiosk .main {
-    flex: 1;
-    margin: clamp(10px, 2dvh, 26px) 0;
+  .viz-bg,
+  .scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
   }
-  :host(:fullscreen) ha-card .visual,
-  ha-card.kiosk .visual {
-    grid-template-rows: auto minmax(min(25dvh, 220px), 1fr) auto;
+  .viz-bg {
+    z-index: 0;
+    opacity: 0.72;
+    contain: layout paint;
   }
-  @container (width >= 760px) {
-    ha-card.kiosk .metadata {
-      align-self: center;
-    }
-    ha-card.kiosk .cover {
-      width: min(100%, max(180px, 100dvh - 420px));
-    }
-    ha-card.kiosk .idle {
-      aspect-ratio: auto;
-    }
+  .viz-bg sonos-visualizer-canvas {
+    position: absolute;
+    inset: 0;
   }
-  @media (height < 700px) {
-    ha-card.kiosk {
-      padding: 12px 18px;
-    }
-    ha-card.kiosk .controls {
-      margin: 6px 0;
-    }
-    ha-card.kiosk footer {
-      margin-top: 6px;
-      padding-top: 6px;
-    }
-    ha-card.kiosk .visual {
-      grid-template-rows: auto minmax(90px, 1fr) auto;
-    }
+  .scrim {
+    z-index: 1;
+    background:
+      radial-gradient(
+        circle at 50% 44%,
+        rgba(10, 9, 20, 0.52) 0%,
+        rgba(10, 9, 20, 0.14) 48%,
+        rgba(10, 9, 20, 0.62) 100%
+      ),
+      linear-gradient(
+        to bottom,
+        rgba(10, 9, 20, 0.52) 0%,
+        transparent 14%,
+        transparent 76%,
+        rgba(10, 9, 20, 0.78) 100%
+      );
+  }
+  .card-header,
+  .main,
+  .dock,
+  ha-card > .feedback,
+  ha-card > .amber {
+    position: relative;
+    z-index: 2;
   }
   h2,
   h3,
@@ -109,8 +119,8 @@ export const styles = css`
     margin: 0;
   }
   h2 {
-    font-size: clamp(18px, 3cqw, 28px);
-    letter-spacing: -0.04em;
+    font-size: clamp(18px, 3cqw, 24px);
+    letter-spacing: -0.03em;
     margin-right: auto;
     min-width: 0;
     overflow: hidden;
@@ -118,41 +128,57 @@ export const styles = css`
     white-space: nowrap;
   }
   h3 {
-    font-size: clamp(19px, 3.1cqw, 36px);
-    line-height: 1.22;
-    letter-spacing: -0.035em;
-    margin-bottom: 5px;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
   }
   h4 {
-    margin: 20px 0 8px;
+    margin: 18px 0 6px;
+  }
+  .section-label {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #9c9aad;
+    margin: 14px 0 6px;
   }
   p,
   small,
-  .progress,
-  footer {
+  .progress {
     color: #b9b7c9;
   }
   small,
-  .edge,
   .badge {
     font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-weight: 600;
   }
   header,
+  .actions,
   button,
   .row,
   .filters,
   nav,
   .volume,
   .room-volume,
-  footer,
   .progress,
   .room {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+  }
+  .card-header {
+    justify-content: space-between;
+    gap: 6px;
+    flex: none;
+  }
+  .actions {
+    gap: 5px;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
   button,
   .badge {
@@ -163,26 +189,82 @@ export const styles = css`
     padding: 10px;
     font: inherit;
   }
-  header > button {
-    flex: none;
-    min-width: 42px;
-  }
   .badge {
-    padding: 8px 14px;
-    font-size: 12px;
-    letter-spacing: 0.04em;
-    text-transform: none;
-    max-width: 28%;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    font-size: 10px;
+    letter-spacing: 0.02em;
+    max-width: 34%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     border-color: var(--accent-border, #ffffff21);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    color: #dad8e8;
+    flex: none;
+  }
+  .badge .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #4ade80;
+    box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+    flex: none;
+  }
+  .badge.amber .dot {
+    background: #ffc66a;
+    box-shadow: 0 0 6px rgba(255, 198, 106, 0.7);
+  }
+  .actions > button {
+    position: relative;
+    flex: none;
+    min-width: 28px;
+    min-height: 28px;
+    height: 28px;
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    background: rgba(255, 255, 255, 0.06);
+    border-color: rgba(255, 255, 255, 0.14);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+  }
+  .actions > button svg {
+    width: 14px;
+    height: 14px;
+  }
+  .btn-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 110px;
+  }
+  .count-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 99px;
+    background: var(--accent-primary);
+    color: #090810;
+    font-size: 9px;
+    font-weight: 800;
   }
   button {
     cursor: pointer;
     justify-content: center;
-    min-height: 42px;
-    transition: background 0.16s, border-color 0.25s;
+    min-height: 36px;
+    transition:
+      background 0.16s,
+      border-color 0.25s;
   }
   button:hover:enabled {
     background: #ffffff1a;
@@ -196,38 +278,59 @@ export const styles = css`
     border-color: var(--accent-primary);
     opacity: 1;
   }
+  .actions > button[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  }
   :focus-visible {
     outline: 2px solid var(--accent-secondary);
     outline-offset: 2px;
   }
   svg {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     flex: none;
   }
   .main {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 4%;
-    margin: 26px 0;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin: 4px 0;
   }
-  .cover,
-  .idle,
-  .visual {
-    overflow: hidden;
-    border-radius: 18px;
-    background: #0d0d16;
+  .metadata {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
   }
   .cover,
   .idle {
     position: relative;
     display: grid;
     place-items: center;
-    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: 20px;
+    background: #0d0d16;
     isolation: isolate;
   }
   .cover {
-    box-shadow: 0 12px 32px -6px var(--accent-glow);
+    width: min(100%, clamp(240px, 52cqw, 390px));
+    aspect-ratio: 1;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 24px 54px rgba(0, 0, 0, 0.68),
+      0 0 54px -10px var(--accent-glow);
+    flex: none;
+  }
+  :host(:fullscreen) ha-card .cover,
+  ha-card.kiosk .cover {
+    width: min(calc(100vw - 32px), max(200px, calc(100dvh - 175px)));
   }
   .cover svg {
     width: 28%;
@@ -247,25 +350,30 @@ export const styles = css`
     opacity: 0.4;
   }
   .idle {
-    padding: 16px;
+    padding: 20px;
     min-width: 0;
-    width: 100%;
+    width: min(100%, 420px);
+    min-height: 220px;
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
-    gap: 12px;
+    gap: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(13, 13, 22, 0.72);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
   }
   .shelf {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
     gap: 10px;
     width: 100%;
-    margin-top: 12px;
+    margin-top: 8px;
   }
   .idle .shelf {
     margin-top: 4px;
     grid-template-columns: none;
     grid-auto-flow: column;
-    grid-auto-columns: clamp(92px, 35%, 140px);
+    grid-auto-columns: clamp(92px, 35%, 130px);
     overflow-x: auto;
     scroll-snap-type: x proximity;
     padding: 2px;
@@ -278,8 +386,8 @@ export const styles = css`
     flex-direction: column;
     align-items: stretch;
     justify-content: flex-start;
-    gap: 8px;
-    padding: 8px;
+    gap: 6px;
+    padding: 7px;
     border-radius: 14px;
     text-align: left;
     min-width: 0;
@@ -295,156 +403,136 @@ export const styles = css`
     opacity: 1;
     z-index: auto;
   }
-  .idle .shelf > button > img {
-    max-height: 13dvh;
-  }
   .shelf > button > span {
-    font-size: 12px;
-    line-height: 1.3;
+    font-size: 11px;
+    line-height: 1.25;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     display: block;
   }
-  .metadata > div:last-child {
-    margin-top: 16px;
+  .track-meta {
+    width: 100%;
+    max-width: 480px;
+    min-width: 0;
+  }
+  .track-meta p {
+    margin-top: 2px;
+    font-size: 11px;
+    color: #c2c0d4;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
   }
   .metadata div,
-  .summary,
-  .output div {
+  .summary {
     min-width: 0;
   }
   .metadata h3,
   .metadata p,
   .summary p,
-  .summary strong,
-  .output div {
+  .summary strong {
     display: block;
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
   }
-  .visual {
-    display: grid;
-    grid-template-rows: auto minmax(150px, 1fr) auto;
-    border: 1px solid var(--accent-border, #ffffff21);
-    background:
-      linear-gradient(155deg, #ffffff0b, #ffffff02),
-      radial-gradient(ellipse at top right, var(--accent-glow-secondary, transparent), transparent 65%),
-      #08081399;
-    box-shadow: inset 0 1px 0 #ffffff0e;
-  }
-  .screen {
-    position: relative;
-    margin: 8px 18px;
-    mix-blend-mode: screen;
-    contain: layout paint;
-  }
-  .screen sonos-visualizer-canvas {
-    position: absolute;
-    inset: 0;
-  }
-  .edge,
-  .output {
-    border: none;
-    border-radius: 0;
-    background: none;
-    justify-content: start;
-    padding: 16px 20px;
-    text-align: left;
-  }
-  .edge span {
-    margin-left: auto;
-    color: var(--accent-secondary);
-  }
-  .edge svg,
-  .output svg {
-    color: var(--accent-primary);
-  }
-  .output {
-    border-top: 1px solid #ffffff10;
-    gap: 14px;
-  }
-  .output small {
-    display: block;
-    margin-top: 3px;
+  .dock {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: none;
+    width: 100%;
   }
   .progress {
     font:
-      12px ui-monospace,
+      10px ui-monospace,
       monospace;
-    gap: 14px;
+    gap: 8px;
   }
   input[type="range"] {
     accent-color: var(--accent-primary);
     cursor: pointer;
     min-width: 0;
     width: 100%;
-    height: 36px;
+    height: 22px;
     margin: 0;
   }
   .controls {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
-    gap: 12px;
-    margin: 14px 0;
+    gap: 8px;
   }
   nav {
     grid-column: 2;
     justify-self: center;
-    gap: clamp(2px, 1.6cqw, 20px);
+    gap: clamp(2px, 1cqw, 10px);
   }
   nav button {
+    position: relative;
     background: none;
     border: none;
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+    padding: 0;
   }
   nav svg {
-    width: 25px;
-    height: 25px;
+    width: 17px;
+    height: 17px;
   }
   .primary,
   .primary:hover:enabled {
     background: var(--accent-primary);
-    box-shadow: 0 4px 24px var(--accent-glow);
-    padding: 12px 18px;
+    box-shadow: 0 3px 18px var(--accent-glow);
+    padding: 10px 16px;
     color: #090810;
     font-weight: 750;
   }
   .primary.play {
-    width: 60px;
-    height: 60px;
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    margin: 0 2px;
   }
   .play svg {
-    width: 32px;
-    height: 32px;
+    width: 20px;
+    height: 20px;
   }
   .volume {
     grid-column: 3;
     justify-self: end;
-    width: min(100%, 300px);
-    gap: 6px;
+    width: min(100%, 210px);
+    gap: 4px;
   }
   .vol-step {
-    min-height: 44px;
-    width: 44px;
-    height: 44px;
+    position: relative;
+    min-height: 24px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     flex: none;
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.14);
   }
   .vol-step svg {
-    width: 18px;
-    height: 18px;
+    width: 14px;
+    height: 14px;
   }
   .mute-btn {
-    min-height: 44px;
-    width: 44px;
-    height: 44px;
+    position: relative;
+    min-height: 24px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     flex: none;
     background: none;
     border-color: transparent;
     color: #b9b7c9;
+  }
+  .mute-btn svg {
+    width: 15px;
+    height: 15px;
   }
   .mute-btn:hover:enabled {
     background: #ffffff14;
@@ -459,15 +547,14 @@ export const styles = css`
     width: 100%;
     gap: 8px;
   }
-  footer {
-    border-top: 1px solid #ffffff12;
-    justify-content: space-between;
-    font-size: 12px;
-    padding-top: 16px;
-    margin-top: 22px;
+  .room-volume .vol-step,
+  .room-volume .mute-btn {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
   }
-  footer span {
-    color: var(--accent-secondary);
+  .room-volume input[type="range"] {
+    height: 32px;
   }
   .feedback {
     display: grid;
@@ -485,7 +572,9 @@ export const styles = css`
   }
   [role="alert"],
   [role="status"] {
-    margin-top: 10px;
+    margin-top: 8px;
+    font-size: 12px;
+    text-align: center;
     overflow-wrap: anywhere;
   }
   dialog {
@@ -496,13 +585,14 @@ export const styles = css`
   }
   dialog::backdrop {
     background: #06050bbf;
+    -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
   }
   article {
-    padding: 22px;
+    padding: 20px;
   }
   article header {
-    margin-bottom: 18px;
+    margin-bottom: 16px;
     touch-action: none;
   }
   input[type="search"] {
@@ -512,16 +602,18 @@ export const styles = css`
     border: 1px solid #ffffff30;
     border-radius: 12px;
     font: inherit;
-    padding: 13px;
+    padding: 12px 13px;
   }
   .filters {
-    margin: 14px 0;
+    margin: 12px 0;
     flex-wrap: wrap;
     gap: 6px;
   }
   .filters button {
     text-transform: capitalize;
-    font-size: 13px;
+    font-size: 12px;
+    min-height: 34px;
+    padding: 6px 12px;
   }
   .row,
   .room {
@@ -534,15 +626,22 @@ export const styles = css`
     width: 100%;
   }
   .row img {
-    width: 44px;
-    height: 44px;
+    width: 42px;
+    height: 42px;
     border-radius: 8px;
+    object-fit: cover;
+    flex: none;
+  }
+  .row button {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 8px;
   }
   .summary {
     flex: 1;
   }
   .summary p {
-    font-size: 13px;
+    font-size: 12px;
   }
   .room {
     flex-wrap: wrap;
@@ -558,7 +657,7 @@ export const styles = css`
   }
   .group-actions button {
     flex: 1 1 0;
-    min-height: 44px;
+    min-height: 42px;
     font-size: 13px;
     padding: 8px 14px;
   }
@@ -580,20 +679,78 @@ export const styles = css`
     color: #fbfafe;
   }
   .confirm button {
-    min-height: 44px;
+    min-height: 40px;
     padding: 8px 14px;
     font-size: 13px;
+  }
+  .sleep-active {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+    font-size: 13px;
+  }
+  .sleep-active strong {
+    color: var(--accent-secondary);
+    font-family: ui-monospace, monospace;
   }
   .sleep-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 8px;
   }
   .sleep-grid button {
-    min-height: 48px;
+    min-height: 46px;
     border-radius: 14px;
     font-size: 14px;
-    padding: 12px 14px;
+    padding: 10px 14px;
+  }
+  .custom-sleep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .custom-sleep-field {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border-radius: 12px;
+    background: #101016;
+    border: 1px solid #ffffff30;
+  }
+  .custom-sleep-field input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    color: #fff;
+    font: inherit;
+    padding: 10px 0;
+    outline: none;
+  }
+  .custom-sleep-field span {
+    font-size: 12px;
+    color: #9c9aad;
+  }
+  .custom-sleep button[type="submit"] {
+    min-height: 42px;
+    border-radius: 12px;
+    padding: 0 18px;
+  }
+  .cancel-sleep {
+    width: 100%;
+    min-height: 40px;
+    border-radius: 12px;
+    background: transparent;
+    color: #f87171;
+    font-size: 13px;
   }
   .previews {
     display: grid;
@@ -610,94 +767,86 @@ export const styles = css`
     height: 85px;
     margin-bottom: 8px;
   }
-  @container (width < 760px) {
-    .main {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 16px;
-      margin: 18px 0;
+  /* Keep comfortable invisible 44px touch targets on coarse pointers */
+  @media (pointer: coarse) {
+    .actions > button::after,
+    nav button::after,
+    .vol-step::after,
+    .mute-btn::after {
+      content: "";
+      position: absolute;
+      inset: -8px;
     }
-    .metadata {
-      display: grid;
-      grid-template-columns: min(26%, 120px) minmax(0, 1fr);
-      align-items: center;
-      gap: 16px;
-    }
-    .metadata > div:last-child {
-      margin: 0;
-    }
-    .idle {
-      width: 100%;
-      min-height: 148px;
-      height: auto;
-      aspect-ratio: auto;
-    }
-    .visual {
-      grid-template-rows: auto 180px auto;
-    }
+  }
+  @container (width < 580px) {
     .controls {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 6px;
     }
     .volume {
-      width: min(100%, 340px);
+      width: min(100%, 280px);
+      justify-content: center;
     }
-    .edge,
-    .output {
-      padding: 12px 15px;
-    }
-    header {
-      gap: 6px;
-    }
-    .badge {
-      max-width: 24%;
-      padding: 6px 10px;
-      font-size: 11px;
-    }
-    footer small {
+    .actions > button .btn-label {
       display: none;
     }
-    .play.primary {
-      width: 52px;
-      height: 52px;
+    .cover {
+      width: min(100%, clamp(240px, 84cqw, 340px));
+      border-radius: 18px;
     }
-  }
-  @container (width < 560px) {
-    header {
-      flex-wrap: wrap;
-      gap: 6px;
+    h3 {
+      font-size: 15px;
     }
-    .badge {
-      max-width: 40%;
+    .primary.play {
+      width: 34px;
+      height: 34px;
+      min-height: 34px;
     }
   }
   @container (width < 400px) {
-    header {
-      flex-wrap: wrap;
+    .actions {
+      gap: 3px;
+    }
+    .actions > button {
+      min-width: 26px;
+      height: 26px;
+      min-height: 26px;
+      padding: 0 5px;
     }
     .badge {
-      font-size: 10px;
-      padding: 6px 8px;
-      max-width: 42%;
+      padding: 0 8px;
+      max-width: 30%;
     }
     .shelf {
-      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
     }
-    nav button {
-      padding: 6px;
+  }
+  @media (height < 640px) {
+    :host(:fullscreen) ha-card,
+    ha-card.kiosk {
+      padding: 10px 14px;
     }
-    .edge {
-      letter-spacing: 0.07em;
+    :host(:fullscreen) ha-card .cover,
+    ha-card.kiosk .cover {
+      width: min(calc(100vw - 32px), max(160px, calc(100dvh - 155px)));
     }
   }
   @media (prefers-reduced-transparency: reduce) {
     ha-card,
-    dialog {
+    dialog,
+    .idle,
+    .badge,
+    .actions > button {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
+    }
+    ha-card,
+    dialog {
       background: #12121d;
     }
     dialog::backdrop {
+      -webkit-backdrop-filter: none;
       backdrop-filter: none;
       background: #06050be6;
     }

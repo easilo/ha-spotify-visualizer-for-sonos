@@ -18,6 +18,7 @@ export function overlayShell(
   return html`<dialog
     aria-label=${titles[panel]}
     @cancel=${close}
+    @close=${close}
     @pointerdown=${(e: Event) => {
       const dialog = e.currentTarget as HTMLElement;
       dialog.dataset.backdrop = e.target === dialog ? "1" : "";
@@ -32,17 +33,21 @@ export function overlayShell(
     <article>
       <header
         @touchstart=${(e: TouchEvent) => {
-          (e.currentTarget as HTMLElement).dataset.y = String(
-            e.touches[0].clientY,
-          );
+          const y = e.touches[0]?.clientY;
+          if (y !== undefined) {
+            (e.currentTarget as HTMLElement).dataset.y = String(y);
+          }
         }}
         @touchend=${(e: TouchEvent) => {
-          if (
-            e.changedTouches[0].clientY -
-              Number((e.currentTarget as HTMLElement).dataset.y) >
-            60
-          )
+          const el = e.currentTarget as HTMLElement;
+          const startY = el.dataset.y;
+          delete el.dataset.y;
+          const endY = e.changedTouches[0]?.clientY;
+          if (startY !== undefined && endY !== undefined && endY - Number(startY) > 60)
             close();
+        }}
+        @touchcancel=${(e: TouchEvent) => {
+          delete (e.currentTarget as HTMLElement).dataset.y;
         }}
       >
         <h2>${titles[panel]}</h2>

@@ -106,7 +106,7 @@ export function groupAll(hass: Hass, target: string, speakerIds: string[]) {
 }
 export function unjoinAll(hass: Hass, target: string) {
   const { coordinator, ids } = group(hass, target);
-  const others = ids.filter((id) => id !== coordinator);
+  const others = ids.filter((id) => id !== coordinator && available(hass, id));
   if (!others.length) return Promise.resolve();
   return Promise.all(
     others.map((entity_id) =>
@@ -114,19 +114,22 @@ export function unjoinAll(hass: Hass, target: string) {
     ),
   );
 }
+const MAX_SLEEP_SECONDS = 7200;
 export function setSleepTimer(
   hass: Hass,
   target: string,
   seconds: number | null,
 ) {
   const { coordinator } = group(hass, target);
-  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) {
+  const rounded =
+    seconds !== null && Number.isFinite(seconds) ? Math.round(seconds) : 0;
+  if (rounded <= 0) {
     return hass.callService("sonos", "clear_sleep_timer", {
       entity_id: coordinator,
     });
   }
   return hass.callService("sonos", "set_sleep_timer", {
     entity_id: coordinator,
-    sleep_time: Math.round(seconds),
+    sleep_time: Math.min(MAX_SLEEP_SECONDS, rounded),
   });
 }

@@ -38,7 +38,7 @@ export interface Actions {
   stepVolume: (delta: number) => void;
   mute: () => void;
   toggleKiosk: () => void;
-  play: (uri: string) => void;
+  play: (uri: string, item?: Item) => void;
   artLoaded?: (image: HTMLImageElement) => void;
 }
 export interface NowPlayingOptions {
@@ -76,16 +76,8 @@ export function nowPlayingView(
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
   const other = p.mode === "sonos_other";
+  const fallback = p.mode === "sonos_local_queue";
   const count = p.room.ids.length;
-  const status = idle
-    ? p.unavailable
-      ? "Unavailable"
-      : "Idle"
-    : connect
-      ? "Spotify Connect"
-      : other
-        ? "Sonos"
-        : "Sonos Local Queue";
   const repeat =
     p.repeat === "off" ? "all" : p.repeat === "all" ? "one" : "off";
   const value = volume ?? p.room.average;
@@ -93,35 +85,74 @@ export function nowPlayingView(
   const muted = p.muted || (volume !== undefined && volume <= 0);
   const position = seek ?? p.position;
   const volumeDisabled = !p.room.levels.length;
-  return html` <header>
-      <h2>${idle ? "Ready to play" : "Now playing"}</h2>
-      <button aria-label="Search Spotify" @click=${() => a.open("search")}>
-        ${icon(mdiMagnify)}
-      </button>
-      <button
-        aria-label="Up next"
-        ?disabled=${!connect}
-        @click=${() => a.open("queue")}
+  const sourceLabel = idle
+    ? p.unavailable
+      ? "Unavailable"
+      : "Sonos"
+    : other
+      ? `Sonos · ${p.source}`
+      : fallback
+        ? "Local Queue"
+        : "Spotify";
+  return html` <div class="viz-bg" aria-hidden="true">
+      <sonos-visualizer-canvas
+        .playing=${p.playing}
+        .palette=${palette}
+        .seed=${p.seed}
+        .volume=${effectiveVolume}
+        .muted=${muted}
+        .position=${position}
+        .features=${features}
+        .preset=${preset}
+        .suspended=${suspended}
+        .background=${true}
+      ></sonos-visualizer-canvas>
+    </div>
+    <div class="scrim" aria-hidden="true"></div>
+    <header class="card-header">
+      <span class=${`badge${fallback ? " amber" : ""}`}
+        ><span class="dot"></span>${sourceLabel}</span
       >
-        ${icon(mdiPlaylistMusic)}
-      </button>
-      <button
-        aria-label="Sleep timer"
-        aria-pressed=${sleepSeconds > 0}
-        @click=${() => a.open("sleep")}
-      >
-        ${icon(mdiTimerOutline)}
-      </button>
-      <button
-        aria-label=${kiosk ? "Exit fullscreen" : "Fullscreen"}
-        aria-pressed=${kiosk}
-        @click=${() => a.toggleKiosk()}
-      >
-        ${icon(kiosk ? mdiFullscreenExit : mdiFullscreen)}
-      </button>
-      <span class="badge"
-        >${other ? `Sonos · ${p.source}` : idle ? "Sonos" : "Spotify"}</span
-      >
+      <div class="actions">
+        <button aria-label="Search Spotify" @click=${() => a.open("search")}>
+          ${icon(mdiMagnify)}
+        </button>
+        <button
+          aria-label="Up next"
+          ?disabled=${!connect}
+          @click=${() => a.open("queue")}
+        >
+          ${icon(mdiPlaylistMusic)}
+        </button>
+        <button
+          aria-label="Audio visualizer"
+          @click=${() => a.open("visualizers")}
+        >
+          ${icon(mdiWaveform)}
+        </button>
+        <button
+          class="speakers-btn"
+          aria-label="Speakers & groups"
+          @click=${() => a.open("speakers")}
+        >
+          ${icon(mdiSpeakerMultiple)}<span class="btn-label">${p.label}</span
+          >${count > 1 ? html`<span class="count-badge">${count}</span>` : nothing}
+        </button>
+        <button
+          aria-label="Sleep timer"
+          aria-pressed=${sleepSeconds > 0}
+          @click=${() => a.open("sleep")}
+        >
+          ${icon(mdiTimerOutline)}${sleepSeconds > 0 ? html`<span class="btn-label">${clock(sleepSeconds)}</span>` : nothing}
+        </button>
+        <button
+          aria-label=${kiosk ? "Exit fullscreen" : "Fullscreen"}
+          aria-pressed=${kiosk}
+          @click=${() => a.toggleKiosk()}
+        >
+          ${icon(kiosk ? mdiFullscreenExit : mdiFullscreen)}
+        </button>
+      </div>
     </header>
     <div class="main">
       ${
@@ -140,44 +171,18 @@ export function nowPlayingView(
                     : icon(mdiMusic)
                 }
               </div>
-              <div>
+              <div class="track-meta">
                 <h3 title=${p.title}>${p.title}</h3>
-                <p>${p.subtitle}</p>
+                <p title=${p.subtitle}>${p.subtitle}</p>
               </div>
             </section>`
       }
-      <div class="visual">
-        <button class="edge" @click=${() => a.open("visualizers")}>
-          ${icon(mdiWaveform)}Audio visualizer
-          <span>${p.playing ? (muted ? "Muted" : "Live") : idle ? "Idle" : "Paused"}</span>
-        </button>
-        <div class="screen">
-          <sonos-visualizer-canvas
-            .playing=${p.playing}
-            .palette=${palette}
-            .seed=${p.seed}
-            .volume=${effectiveVolume}
-            .muted=${muted}
-            .position=${position}
-            .features=${features}
-            .preset=${preset}
-            .suspended=${suspended}
-          ></sonos-visualizer-canvas>
-        </div>
-        <button class="output" @click=${() => a.open("speakers")}>
-          ${icon(mdiSpeakerMultiple)}
-          <div>
-            ${idle ? "Selected" : "Playing on"} ${p.label}<small
-              >${count > 1 ? `Grouped · ${count} rooms` : "Sonos output"}</small
-            >
-          </div>
-        </button>
-      </div>
     </div>
     ${
       idle
         ? nothing
-        : html` <div class="progress">
+        : html` <div class="dock">
+            <div class="progress">
               <span>${clock(position)}</span>
               <input
                 aria-label="Seek"
@@ -267,11 +272,7 @@ export function nowPlayingView(
                   ${icon(mdiPlus)}
                 </button>
               </div>
-            </div>`
-    }
-    <footer>
-      <span class=${p.mode === "sonos_local_queue" ? "amber" : ""}
-        >● ${status} · ${count} speaker${count === 1 ? "" : "s"}${sleepSeconds > 0 ? ` · Sleep ${clock(sleepSeconds)}` : ""}</span
-      ><small>Home Assistant / Media</small>
-    </footer>`;
+            </div>
+          </div>`
+    }`;
 }

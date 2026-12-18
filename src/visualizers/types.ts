@@ -17,6 +17,7 @@ export interface VisualizerFrame {
   bands: Float32Array; // 64 normalized synthetic frequency bins (0..1)
   palette: VisualizerPalette;
   preview?: boolean;
+  background?: boolean;
 }
 
 export interface VisualizerPlugin {
@@ -29,4 +30,5 @@ export interface VisualizerPlugin {
     frame: VisualizerFrame,
   ): void;
   reset?(): void;
+  isSettled?(): boolean;
 }

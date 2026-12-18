@@ -457,6 +457,7 @@ describe("VisualizerCanvas", () => {
       stroke: vi.fn(),
       fill: vi.fn(),
       fillRect: vi.fn(),
+      clearRect: vi.fn(),
       fillText: vi.fn(),
       roundRect: vi.fn(),
       createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
@@ -677,5 +678,26 @@ describe("VisualizerCanvas", () => {
       t += 50;
     }
     expect(rafQueue.size).toBe(1);
+  });
+
+  it("uses clearRect, 1.5x DPR cap, and 30ms throttle in background mode without axis labels", async () => {
+    Object.defineProperty(window, "devicePixelRatio", {
+      configurable: true,
+      value: 3,
+    });
+    const el = await mountCanvas({ playing: true, background: true });
+    triggerResize(400, 200);
+    expect(mockCtx.setTransform).toHaveBeenLastCalledWith(1.5, 0, 0, 1.5, 0, 0);
+
+    flushFrame(100);
+    expect(mockCtx.clearRect).toHaveBeenCalledTimes(1);
+    expect(mockCtx.fillText).not.toHaveBeenCalled();
+
+    flushFrame(115); // 15ms < 30ms -> throttled
+    expect(mockCtx.clearRect).toHaveBeenCalledTimes(1);
+
+    flushFrame(135); // 35ms >= 30ms -> draws
+    expect(mockCtx.clearRect).toHaveBeenCalledTimes(2);
+    el.remove();
   });
 });

@@ -3,13 +3,16 @@ import { mdiMagnify } from "@mdi/js";
 import type { Item } from "../types";
 import { icon } from "./icons";
 
-export function quickPlayShelf(items: Item[], play: (uri: string) => void) {
+export function quickPlayShelf(
+  items: Item[],
+  play: (uri: string, item?: Item) => void,
+) {
   if (!items.length) return nothing;
   return html`<div class="shelf" role="group" aria-label="Favorites and recent tracks">
     ${items.map(
       (item) => html`<button
         title=${item.subtitle ? `${item.name} · ${item.subtitle}` : item.name}
-        @click=${() => play(item.uri)}
+        @click=${() => play(item.uri, item)}
       >
         ${item.image ? html`<img loading="lazy" src=${item.image} alt="" />` : nothing}
         <span>${item.name}</span>
@@ -23,7 +26,7 @@ export function idleView(
   search: () => void,
   unavailable: boolean,
   quickPlay: Item[] = [],
-  onPlay?: (uri: string) => void,
+  onPlay?: (uri: string, item?: Item) => void,
 ) {
   return html`<div class="idle">
     ${art ? html`<img src=${art} alt="" />` : nothing}

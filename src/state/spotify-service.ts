@@ -112,6 +112,100 @@ export class SpotifyService {
       return [];
     }
   }
+  async fetchQuickPlay(perCategory = 4, playlistLimit = 8): Promise<{
+    favorites: Item[];
+    recent: Item[];
+    recentPlaylists: Item[];
+    ok: boolean;
+  }> {
+    const [favRes, recRes] = await Promise.allSettled([
+      this.request("spotifyplus", "get_playlist_favorites", {
+        entity_id: this.config.spotifyplus_entity,
+        limit: Math.max(perCategory, 20),
+      }),
+      this.request("spotifyplus", "get_player_recent_tracks", {
+        entity_id: this.config.spotifyplus_entity,
+        limit: 50,
+      }),
+    ]);
+    const ok = favRes.status === "fulfilled" || recRes.status === "fulfilled";
+    const allFavorites =
+      favRes.status === "fulfilled" && Array.isArray(favRes.value.items)
+        ? favRes.value.items.map(item).filter((v): v is Item => !!v)
+        : [];
+    const recentEntries =
+      recRes.status === "fulfilled" && Array.isArray(recRes.value.items)
+        ? recRes.value.items
+        : [];
+
+    const seenTracks = new Set<string>();
+    const recent: Item[] = [];
+    const seenPlaylists = new Set<string>();
+    const playlistUris: string[] = [];
+    for (const raw of recentEntries) {
+      const entry = record(raw);
+      const parsed = item(entry.track ?? entry);
+      if (parsed && !seenTracks.has(parsed.uri) && recent.length < perCategory) {
+        seenTracks.add(parsed.uri);
+        recent.push(parsed);
+      }
+      const ctx = record(entry.context);
+      const ctxUri = string(ctx.uri);
+      if (
+        string(ctx.type) === "playlist" &&
+        ctxUri.startsWith("spotify:playlist:") &&
+        !seenPlaylists.has(ctxUri)
+      ) {
+        seenPlaylists.add(ctxUri);
+        playlistUris.push(ctxUri);
+      }
+    }
+
+    const favByUri = new Map(allFavorites.map((f) => [f.uri, f]));
+    const recentPlaylists: Item[] = [];
+    const toHydrate: string[] = [];
+    for (const uri of playlistUris) {
+      if (recentPlaylists.length + toHydrate.length >= playlistLimit) break;
+      const match = favByUri.get(uri);
+      if (match) recentPlaylists.push(match);
+      else if (toHydrate.length < 6) toHydrate.push(uri);
+    }
+
+    if (toHydrate.length) {
+      const hydrated = await Promise.allSettled(
+        toHydrate.map(async (uri) => {
+          const playlistId = uri.slice("spotify:playlist:".length).split("?")[0];
+          if (!playlistId) return undefined;
+          const res = await this.request("spotifyplus", "get_playlist", {
+            entity_id: this.config.spotifyplus_entity,
+            playlist_id: playlistId,
+            exclude_items: true,
+          });
+          return item(res);
+        }),
+      );
+      const hydratedMap = new Map<string, Item>();
+      for (const h of hydrated) {
+        if (h.status === "fulfilled" && h.value) {
+          hydratedMap.set(h.value.uri, h.value);
+        }
+      }
+      const ordered: Item[] = [];
+      for (const uri of playlistUris) {
+        const resolved = favByUri.get(uri) ?? hydratedMap.get(uri);
+        if (resolved) ordered.push(resolved);
+        if (ordered.length >= playlistLimit) break;
+      }
+      recentPlaylists.splice(0, recentPlaylists.length, ...ordered);
+    }
+
+    return {
+      favorites: allFavorites.slice(0, perCategory),
+      recent,
+      recentPlaylists,
+      ok,
+    };
+  }
   async queue(): Promise<Queue> {
     const result = await this.request("spotifyplus", "get_player_queue_info", {
       entity_id: this.config.spotifyplus_entity,

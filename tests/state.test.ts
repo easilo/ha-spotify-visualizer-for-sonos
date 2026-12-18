@@ -76,7 +76,7 @@ it("validates example config, edge cases, and script mapping", () => {
   const scriptYaml = readFileSync("ha-config/scripts.yaml", "utf8");
   const scripts = parse(scriptYaml);
   const script = scripts[config.bounce_script!.split(".")[1]];
-  expect(script.mode).toBe("restart");
+  expect(script.mode).toBe("queued");
   expect(script.fields).toHaveProperty("sonos_entity_id");
   expect(scriptYaml).toContain("fallback_sonos | length > 0 and not is_artist");
   expect(scriptYaml).toContain("action: media_player.play_media");
@@ -704,6 +704,16 @@ it("handles mixed/unavailable group mute state and coordinator service payloads"
   expect(callService).toHaveBeenLastCalledWith("sonos", "clear_sleep_timer", {
     entity_id: a,
   });
+  // Clamps > 7200s and rounds < 0.5s to clear instead of 0.
+  await setSleepTimer(hass, b, 9999);
+  expect(callService).toHaveBeenLastCalledWith("sonos", "set_sleep_timer", {
+    entity_id: a,
+    sleep_time: 7200,
+  });
+  await setSleepTimer(hass, b, 0.2);
+  expect(callService).toHaveBeenLastCalledWith("sonos", "clear_sleep_timer", {
+    entity_id: a,
+  });
 });
 
 it("normalizes sameTrack Unicode titles, blocks empty-title leaks, guards x-rincon-queue, and preserves duration === 0 position", () => {
@@ -820,4 +830,69 @@ it("guards blank search and fetches favorites and deduplicated recent tracks", a
 
   callWS.mockRejectedValueOnce(new Error("ws down"));
   expect(await api.recent()).toEqual([]);
+});
+
+it("extracts recently played playlists from recent track contexts and hydrates misses", async () => {
+  const api = new SpotifyService(hass, config);
+  callWS.mockImplementation(async (msg) => {
+    if (msg.service === "get_playlist_favorites") {
+      return {
+        response: {
+          result: {
+            items: [
+              {
+                uri: "spotify:playlist:fav1",
+                name: "Saved Chill",
+                owner: { display_name: "You" },
+              },
+            ],
+          },
+        },
+      };
+    }
+    if (msg.service === "get_player_recent_tracks") {
+      return {
+        response: {
+          result: {
+            items: [
+              {
+                context: { type: "playlist", uri: "spotify:playlist:ext2" },
+                track: { uri: "spotify:track:1", name: "T1" },
+              },
+              {
+                context: { type: "playlist", uri: "spotify:playlist:fav1" },
+                track: { uri: "spotify:track:2", name: "T2" },
+              },
+              {
+                context: { type: "playlist", uri: "spotify:playlist:ext2" },
+                track: { uri: "spotify:track:3", name: "T3" },
+              },
+            ],
+          },
+        },
+      };
+    }
+    if (msg.service === "get_playlist") {
+      return {
+        response: {
+          result: {
+            uri: "spotify:playlist:ext2",
+            name: "Synthwave Radio",
+            owner: { display_name: "Spotify" },
+          },
+        },
+      };
+    }
+    return { response: { result: {} } };
+  });
+
+  const qp = await api.fetchQuickPlay(4, 8);
+  expect(qp.ok).toBe(true);
+  expect(qp.recentPlaylists.map((p) => p.name)).toEqual([
+    "Synthwave Radio",
+    "Saved Chill",
+  ]);
+  expect(
+    callWS.mock.calls.filter((c) => c[0]?.service === "get_playlist"),
+  ).toHaveLength(1);
 });

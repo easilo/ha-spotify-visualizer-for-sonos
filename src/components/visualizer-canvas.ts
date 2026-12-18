@@ -12,6 +12,7 @@ export class VisualizerCanvas extends LitElement {
       display: block;
       width: 100%;
       height: 100%;
+      pointer-events: none;
     }
   `;
   static properties = {
@@ -19,6 +20,7 @@ export class VisualizerCanvas extends LitElement {
     seed: { attribute: false },
     playing: { attribute: false },
     preview: { attribute: false },
+    background: { attribute: false },
     volume: { attribute: false },
     muted: { attribute: false },
     position: { attribute: false },
@@ -30,6 +32,7 @@ export class VisualizerCanvas extends LitElement {
   declare seed: string;
   declare playing: boolean;
   declare preview: boolean;
+  declare background: boolean;
   declare volume: number;
   declare muted: boolean;
   declare position: number | undefined;
@@ -40,6 +43,7 @@ export class VisualizerCanvas extends LitElement {
   private last = 0;
   private synth = new AudioSynth("");
   private track = "";
+  private presetId = "mirrored_bars";
   private plugin = createPreset("mirrored_bars");
   private canvas?: HTMLCanvasElement;
   private ctx?: CanvasRenderingContext2D;
@@ -55,6 +59,7 @@ export class VisualizerCanvas extends LitElement {
     this.seed = "";
     this.playing = false;
     this.preview = false;
+    this.background = false;
     this.volume = 0.5;
     this.muted = false;
     this.position = undefined;
@@ -68,7 +73,7 @@ export class VisualizerCanvas extends LitElement {
   }
 
   override updated(changed: Map<PropertyKey, unknown>) {
-    if (changed.has("preview")) {
+    if (changed.has("preview") || changed.has("background")) {
       this.syncCanvasSize();
     }
     if (this.suspended) {
@@ -84,7 +89,8 @@ export class VisualizerCanvas extends LitElement {
       changed.has("seed") ||
       changed.has("features") ||
       changed.has("palette") ||
-      changed.has("preview")
+      changed.has("preview") ||
+      changed.has("background")
     ) {
       this.resume();
     }
@@ -104,6 +110,7 @@ export class VisualizerCanvas extends LitElement {
       if (!this.ctx) return;
       this.resize?.disconnect();
       this.resize = new ResizeObserver(([entry]) => {
+        if (!entry) return;
         const { width, height } = entry.contentRect;
         this.width = width;
         this.height = height;
@@ -127,6 +134,10 @@ export class VisualizerCanvas extends LitElement {
     this.motionQuery?.removeEventListener("change", this.onMotionChange);
     this.motionQuery = undefined;
     this.stop();
+    if (this.canvas) {
+      this.canvas.width = 0;
+      this.canvas.height = 0;
+    }
     this.ctx = undefined;
     this.canvas = undefined;
     super.disconnectedCallback();
@@ -159,11 +170,22 @@ export class VisualizerCanvas extends LitElement {
     const canvas = this.canvas;
     const ctx = this.ctx;
     if (!canvas || !ctx || !this.width || !this.height) return;
-    const scale = Math.min(window.devicePixelRatio || 1, this.preview ? 1.5 : 2);
-    const nextWidth = Math.round(this.width * scale);
-    const nextHeight = Math.round(this.height * scale);
-    if (canvas.width !== nextWidth) canvas.width = nextWidth;
-    if (canvas.height !== nextHeight) canvas.height = nextHeight;
+    const scale = Math.min(
+      window.devicePixelRatio || 1,
+      this.preview || this.background ? 1.5 : 2,
+    );
+    const nextWidth = Math.max(1, Math.round(this.width * scale));
+    const nextHeight = Math.max(1, Math.round(this.height * scale));
+    let resized = false;
+    if (canvas.width !== nextWidth) {
+      canvas.width = nextWidth;
+      resized = true;
+    }
+    if (canvas.height !== nextHeight) {
+      canvas.height = nextHeight;
+      resized = true;
+    }
+    if (resized) this.last = 0;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
   }
 
@@ -183,6 +205,7 @@ export class VisualizerCanvas extends LitElement {
   }
 
   private onDprChange = () => {
+    if (!this.isConnected) return;
     this.watchDpr();
     this.syncCanvasSize();
     this.resume();
@@ -231,7 +254,13 @@ export class VisualizerCanvas extends LitElement {
     if (!ctx || !this.isConnected || document.hidden || this.suspended) return;
     if (!this.width || !this.height) return;
     const reducedMotion = this.prefersReducedMotion();
-    const minInterval = reducedMotion ? 200 : this.preview ? 45 : 0;
+    const minInterval = reducedMotion
+      ? 200
+      : this.preview
+        ? 45
+        : this.background
+          ? 30
+          : 14;
     if (minInterval > 0 && this.last > 0 && now - this.last < minInterval) {
       this.frame = requestAnimationFrame(this.draw);
       return;
@@ -241,7 +270,10 @@ export class VisualizerCanvas extends LitElement {
       this.track = this.seed;
       this.plugin.reset?.();
     }
-    if (this.plugin.id !== this.preset) this.plugin = createPreset(this.preset);
+    if (this.presetId !== this.preset) {
+      this.plugin = createPreset(this.preset);
+      this.presetId = this.preset;
+    }
     const f = this.synth.next(
       this.last ? (now - this.last) / 1000 : 1 / 60,
       this.playing,
@@ -252,12 +284,17 @@ export class VisualizerCanvas extends LitElement {
         muted: this.muted,
         position: this.position,
         preview: this.preview,
+        background: this.background,
       },
     );
     this.last = now;
     ctx.save();
-    ctx.fillStyle = this.palette.surface;
-    ctx.fillRect(0, 0, this.width, this.height);
+    if (this.background) {
+      ctx.clearRect(0, 0, this.width + 1, this.height + 1);
+    } else {
+      ctx.fillStyle = this.palette.surface;
+      ctx.fillRect(0, 0, this.width + 1, this.height + 1);
+    }
     this.plugin.render(ctx, this.width, this.height, f);
     ctx.restore();
     const settled =
@@ -267,8 +304,9 @@ export class VisualizerCanvas extends LitElement {
         this.muted,
         this.volume,
         this.features,
-      );
-    if (!this.suspended && !settled && !(reducedMotion && !this.playing)) {
+      ) &&
+      (this.plugin.isSettled?.() ?? true);
+    if (!this.suspended && !settled) {
       this.frame = requestAnimationFrame(this.draw);
     }
   };

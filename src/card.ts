@@ -30,7 +30,12 @@ import {
   fetchAudioFeatures,
   type TrackAudioFeatures,
 } from "./state/audio-features";
-import { presetId, selectPreset } from "./state/preferences";
+import {
+  presetId,
+  readRecentPlaylists,
+  recordRecentPlaylist,
+  selectPreset,
+} from "./state/preferences";
 import { nowPlayingView, type Panel } from "./components/now-playing-view";
 import { overlayShell } from "./components/overlays/overlay-shell";
 import { searchOverlay } from "./components/overlays/search-overlay";
@@ -46,6 +51,16 @@ const SEEK_TOLERANCE_S = 1.5;
 const METADATA_REFRESH_COOLDOWN_MS = 5000;
 const IDLE_CHECK_TICKS = 15;
 const QUICK_PLAY_PER_CATEGORY = 4;
+const QUICK_PLAY_PLAYLIST_LIMIT = 8;
+const QUICK_PLAY_TTL_MS = 5 * 60 * 1000;
+
+type WebkitFullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+type WebkitFullscreenElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
 
 export class SpotifySonosCard extends LitElement {
   static styles = styles;
@@ -93,10 +108,13 @@ export class SpotifySonosCard extends LitElement {
   private audioFeatures: TrackAudioFeatures | null = null;
   private featureAbort?: AbortController;
   private quickPlay: Item[] = [];
-  private quickPlayLoaded = false;
+  private recentPlaylists: Item[] = [];
+  private quickPlayLoadedAt = 0;
   private quickPlayLoading = false;
   private sleepEnds = new Map<string, number>();
   private kiosk = false;
+  private nativeFullscreen = false;
+  private fullscreenToken = 0;
   private snapshot?: Playback;
   private spotifyCache?: {
     hass: Hass;
@@ -155,7 +173,8 @@ export class SpotifySonosCard extends LitElement {
     this.snapshot = undefined;
     this.spotifyCache = undefined;
     this.quickPlay = [];
-    this.quickPlayLoaded = false;
+    this.recentPlaylists = readRecentPlaylists();
+    this.quickPlayLoadedAt = 0;
     this.quickPlayLoading = false;
     this.sleepEnds.clear();
     this.metadataRefresh.clear();
@@ -171,6 +190,8 @@ export class SpotifySonosCard extends LitElement {
     this.tickCount = 0;
     document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
     document.addEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", this.handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", this.handleFullscreenChange);
     document.removeEventListener("keydown", this.handleKeyDown);
     document.addEventListener("keydown", this.handleKeyDown);
     this.timer = window.setInterval(() => {
@@ -202,6 +223,7 @@ export class SpotifySonosCard extends LitElement {
     window.clearInterval(this.timer);
     this.timer = undefined;
     document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.removeEventListener("webkitfullscreenchange", this.handleFullscreenChange);
     document.removeEventListener("keydown", this.handleKeyDown);
     this.exitKiosk();
     this.clearInput();
@@ -325,6 +347,11 @@ export class SpotifySonosCard extends LitElement {
         this.palette = palette;
         this.requestUpdate();
       },
+      () => {
+        if (this.colorKey !== key) return;
+        this.artAbort = undefined;
+        this.colorLoading = false;
+      },
     );
   }
 
@@ -332,14 +359,20 @@ export class SpotifySonosCard extends LitElement {
     if (this.colorExtracted || this.colorLoading || !this.colorKey) return;
     const key = this.colorKey;
     this.colorLoading = true;
-    void extractPaletteFromImage(image).then((palette) => {
-      if (this.colorKey !== key) return;
-      this.colorLoading = false;
-      if (!palette) return;
-      this.colorExtracted = true;
-      this.palette = palette;
-      this.requestUpdate();
-    });
+    void extractPaletteFromImage(image).then(
+      (palette) => {
+        if (this.colorKey !== key) return;
+        this.colorLoading = false;
+        if (!palette) return;
+        this.colorExtracted = true;
+        this.palette = palette;
+        this.requestUpdate();
+      },
+      () => {
+        if (this.colorKey !== key) return;
+        this.colorLoading = false;
+      },
+    );
   };
 
   private updateFeatures(p: Playback) {
@@ -357,53 +390,73 @@ export class SpotifySonosCard extends LitElement {
     if (!nextId) return;
     const controller = new AbortController();
     this.featureAbort = controller;
-    void fetchAudioFeatures(nextId, controller.signal).then((features) => {
-      if (this.featureTrackId !== nextId || controller.signal.aborted) return;
-      this.featureAbort = undefined;
-      this.audioFeatures = features;
-      this.requestUpdate();
-    });
+    void fetchAudioFeatures(nextId, controller.signal).then(
+      (features) => {
+        if (this.featureTrackId !== nextId || controller.signal.aborted) return;
+        this.featureAbort = undefined;
+        this.audioFeatures = features;
+        this.requestUpdate();
+      },
+      () => {
+        if (this.featureTrackId !== nextId) return;
+        this.featureAbort = undefined;
+      },
+    );
   }
 
-  private ensureQuickPlay() {
+  private mergeRecentPlaylists(remote: Item[]): Item[] {
+    const local = readRecentPlaylists();
+    const seen = new Set<string>();
+    const out: Item[] = [];
+    for (const entry of [...local, ...remote]) {
+      if (!entry.uri || seen.has(entry.uri)) continue;
+      seen.add(entry.uri);
+      out.push(entry);
+      if (out.length >= QUICK_PLAY_PLAYLIST_LIMIT) break;
+    }
+    return out;
+  }
+
+  private ensureQuickPlay(force = false) {
+    if (this.quickPlayLoading || !this.hass || !this.config) return;
     if (
-      this.quickPlayLoaded ||
-      this.quickPlayLoading ||
-      !this.hass ||
-      !this.config
+      !force &&
+      this.quickPlayLoadedAt > 0 &&
+      Date.now() - this.quickPlayLoadedAt < QUICK_PLAY_TTL_MS
     ) {
       return;
     }
     this.quickPlayLoading = true;
     const session = this.session;
     const service = this.spotify;
-    void Promise.all([
-      service.favorites(QUICK_PLAY_PER_CATEGORY),
-      service.recent(QUICK_PLAY_PER_CATEGORY),
-    ]).then(
-      ([favorites, recent]) => {
-        if (this.session !== session) return;
-        const seen = new Set<string>();
-        const combined: Item[] = [];
-        for (const entry of [
-          ...favorites.slice(0, QUICK_PLAY_PER_CATEGORY),
-          ...recent.slice(0, QUICK_PLAY_PER_CATEGORY),
-        ]) {
-          if (seen.has(entry.uri)) continue;
-          seen.add(entry.uri);
-          combined.push(entry);
-        }
-        this.quickPlay = combined;
-        this.quickPlayLoaded = true;
-        this.quickPlayLoading = false;
-        this.requestUpdate();
-      },
-      () => {
-        if (this.session !== session) return;
-        this.quickPlayLoaded = true;
-        this.quickPlayLoading = false;
-      },
-    );
+    void service
+      .fetchQuickPlay(QUICK_PLAY_PER_CATEGORY, QUICK_PLAY_PLAYLIST_LIMIT)
+      .then(
+        ({ favorites, recent, recentPlaylists, ok }) => {
+          if (this.session !== session) return;
+          const seen = new Set<string>();
+          const combined: Item[] = [];
+          for (const entry of [...favorites, ...recent]) {
+            if (seen.has(entry.uri)) continue;
+            seen.add(entry.uri);
+            combined.push(entry);
+          }
+          if (ok) {
+            this.quickPlay = combined;
+            this.recentPlaylists = this.mergeRecentPlaylists(recentPlaylists);
+            this.quickPlayLoadedAt = Date.now();
+          } else {
+            this.recentPlaylists = readRecentPlaylists();
+          }
+          this.quickPlayLoading = false;
+          this.requestUpdate();
+        },
+        () => {
+          if (this.session !== session) return;
+          this.recentPlaylists = readRecentPlaylists();
+          this.quickPlayLoading = false;
+        },
+      );
   }
 
   private async maybeRefreshMetadata(p: Playback, now: number) {
@@ -454,6 +507,14 @@ export class SpotifySonosCard extends LitElement {
       this.close();
     });
 
+  private isTouchDevice(): boolean {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      (window.matchMedia("(pointer: coarse)")?.matches ?? false)
+    );
+  }
+
   private setKiosk(active: boolean) {
     const changed = this.kiosk !== active;
     this.kiosk = active;
@@ -463,20 +524,42 @@ export class SpotifySonosCard extends LitElement {
 
   private get ownsFullscreen() {
     // HA nests cards in shadow roots. Document.fullscreenElement can be an ancestor.
-    const root = this.getRootNode() as Document | ShadowRoot;
-    return root.fullscreenElement === this || document.fullscreenElement === this;
+    const root = this.getRootNode() as
+      | (Document & { webkitFullscreenElement?: Element | null })
+      | (ShadowRoot & { webkitFullscreenElement?: Element | null });
+    const doc = document as WebkitFullscreenDocument;
+    return (
+      root.fullscreenElement === this ||
+      root.webkitFullscreenElement === this ||
+      doc.fullscreenElement === this ||
+      doc.webkitFullscreenElement === this
+    );
+  }
+
+  private blurActiveInput() {
+    const active = (this.renderRoot as ShadowRoot | null)?.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  }
+
+  private exitNativeFullscreen() {
+    const doc = document as WebkitFullscreenDocument;
+    const exit = doc.exitFullscreen ?? doc.webkitExitFullscreen;
+    if (typeof exit !== "function") return;
+    try {
+      void Promise.resolve(exit.call(doc)).catch(() => {});
+    } catch {
+      /* Ignore fullscreen exit errors. */
+    }
   }
 
   private exitKiosk() {
-    const wasFullscreen = this.ownsFullscreen;
+    this.fullscreenToken++;
+    const hadNative = this.nativeFullscreen || this.ownsFullscreen;
+    this.nativeFullscreen = false;
+    this.blurActiveInput();
+    if (this.panel) this.close();
     this.setKiosk(false);
-    if (wasFullscreen && typeof document.exitFullscreen === "function") {
-      try {
-        void Promise.resolve(document.exitFullscreen()).catch(() => {});
-      } catch {
-        /* Ignore fullscreen exit errors. */
-      }
-    }
+    if (hadNative) this.exitNativeFullscreen();
   }
 
   private toggleKiosk = () => {
@@ -484,12 +567,26 @@ export class SpotifySonosCard extends LitElement {
       this.exitKiosk();
       return;
     }
+    const token = ++this.fullscreenToken;
     this.setKiosk(true);
-    if (typeof this.requestFullscreen === "function") {
+    // Use CSS-only kiosk on touch devices to avoid WebView soft-keyboard lockups.
+    if (this.isTouchDevice()) return;
+    const el = this as unknown as WebkitFullscreenElement;
+    const request = el.requestFullscreen ?? el.webkitRequestFullscreen;
+    if (typeof request === "function") {
       try {
-        void Promise.resolve(this.requestFullscreen()).catch(() => {
-          /* Keep CSS kiosk fallback when fullscreen is denied. */
-        });
+        void Promise.resolve(request.call(el)).then(
+          () => {
+            if (this.fullscreenToken !== token || !this.kiosk) {
+              this.exitNativeFullscreen();
+              return;
+            }
+            this.nativeFullscreen = true;
+          },
+          () => {
+            /* Keep CSS kiosk fallback when fullscreen is denied. */
+          },
+        );
       } catch {
         /* Keep CSS kiosk fallback when fullscreen is unavailable. */
       }
@@ -497,8 +594,10 @@ export class SpotifySonosCard extends LitElement {
   };
 
   private handleFullscreenChange = () => {
-    if (this.kiosk && !this.ownsFullscreen) {
-      this.setKiosk(false);
+    if (this.nativeFullscreen && !this.ownsFullscreen) {
+      this.nativeFullscreen = false;
+      this.blurActiveInput();
+      if (this.kiosk) this.setKiosk(false);
     }
   };
 
@@ -553,7 +652,9 @@ export class SpotifySonosCard extends LitElement {
   }
 
   private close = () => {
-    this.renderRoot?.querySelector("dialog")?.close();
+    const dialog = this.renderRoot?.querySelector("dialog");
+    if (dialog?.open) dialog.close();
+    if (!this.panel && this.confirm === undefined && !this.error) return;
     this.panel = undefined;
     this.confirm = undefined;
     this.error = "";
@@ -583,8 +684,15 @@ export class SpotifySonosCard extends LitElement {
     void this.updateComplete.then(() => {
       if (!this.isConnected || this.panel !== panel) return;
       const dialog = this.renderRoot.querySelector("dialog");
-      if (dialog && !dialog.open) dialog.showModal();
-      if (panel === "search") {
+      if (dialog && !dialog.open) {
+        try {
+          dialog.showModal();
+        } catch {
+          this.close();
+          return;
+        }
+      }
+      if (panel === "search" && !this.isTouchDevice()) {
         this.renderRoot
           .querySelector<HTMLInputElement>('input[type="search"]')
           ?.focus();
@@ -680,7 +788,7 @@ export class SpotifySonosCard extends LitElement {
     }
   }
 
-  private play = (uri: string) =>
+  private play = (uri: string, item?: Item) =>
     this.run("play", async () => {
       const roomVersion = this.roomVersion;
       const target = this.target;
@@ -688,6 +796,10 @@ export class SpotifySonosCard extends LitElement {
       const revision = this.revision;
       const mode = await this.spotify.play(target, uri);
       if (this.roomVersion !== roomVersion) return;
+      if (item && uri.startsWith("spotify:playlist:")) {
+        recordRecentPlaylist(item);
+        this.recentPlaylists = this.mergeRecentPlaylists(this.recentPlaylists);
+      }
       this.fallback =
         mode === "sonos_local_queue"
           ? { coordinator: id, reportedAt: Date.now() }
@@ -853,6 +965,7 @@ export class SpotifySonosCard extends LitElement {
             });
           },
           this.quickPlay,
+          this.recentPlaylists,
         );
       case "queue":
         return p.mode === "spotify_connect"
@@ -906,7 +1019,10 @@ export class SpotifySonosCard extends LitElement {
           );
         });
       case "sleep":
-        return sleepOverlay(this.setSleep);
+        return sleepOverlay(
+          this.setSleep,
+          this.getSleepSeconds(p.room.coordinator, Date.now()),
+        );
       default:
         return html``;
     }
