@@ -1,8 +1,20 @@
 # Spotify Sonos Card
 
-A Home Assistant Lovelace dashboard card for controlling Spotify playback on Sonos speakers, built for wall panels, tablets, and desktop browsers.
+A Home Assistant Lovelace dashboard card for controlling Spotify on Sonos speakers from wall panels, tablets, and desktop browsers.
+
+In Home Assistant, Sonos and Spotify are split across two integrations: Sonos exposes speaker transport, volume, and multi-room grouping, while SpotifyPlus exposes search, queues, and library history, and sleeping Sonos speakers frequently disappear from Spotify Connect until woken. This card merges both into one player, keeps track metadata and playback progress in sync across external seeks, and automates waking idle Sonos rooms back into Spotify Connect (falling back to the Sonos local queue if handoff fails).
 
 ![Spotify Sonos Card](docs/screenshot.png)
+
+## Features
+
+- Full-bleed background audio visualizer (6 presets) with album-art color extraction and large centered cover art.
+- Unified Sonos + SpotifyPlus playback state with timeline sync across pauses, resumes, and external Spotify app seeks.
+- Automated Spotify Connect handoff for waking sleeping Sonos speakers, with automatic Sonos local-queue fallback.
+- Spotify search (tracks, albums, artists, playlists), recently played playlists, **Up next** queue viewer, and **Add to queue** for tracks.
+- Multi-room Sonos management: room switching, join/unjoin, **Group all** / **Unjoin all**, per-room mute, and additive group volume.
+- Sleep timer with `15` / `30` / `45` / `60 min` presets and custom `1–120 min` durations.
+- Fullscreen kiosk mode using native fullscreen on desktop and a CSS viewport overlay on touch devices to avoid tablet keyboard lockups.
 
 ## Requirements
 
