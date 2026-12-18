@@ -58,18 +58,19 @@ export const styles = css`
     display: flex;
     flex-direction: column;
     justify-content: space-between;
+    gap: 12px;
     min-height: clamp(440px, 68cqw, 560px);
-    padding: clamp(10px, 2cqw, 16px) clamp(12px, 2.4cqw, 20px)
-      clamp(12px, 2cqw, 16px);
+    padding: 12px 16px 14px;
     overflow: hidden;
   }
   :host(:fullscreen) ha-card,
   ha-card.kiosk {
     height: 100%;
     min-height: 0;
+    gap: 12px;
     border-radius: 0;
     border: none;
-    padding: 8px 16px 12px;
+    padding: 10px 16px 14px;
     overflow: hidden;
   }
   .viz-bg,
@@ -128,11 +129,12 @@ export const styles = css`
     white-space: nowrap;
   }
   h3 {
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 700;
-    line-height: 1.2;
+    line-height: 1.22;
     letter-spacing: -0.02em;
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.7);
+    color: #ffffff;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8);
   }
   h4 {
     margin: 18px 0 6px;
@@ -297,7 +299,7 @@ export const styles = css`
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    margin: 4px 0;
+    margin: 0;
   }
   .metadata {
     display: flex;
@@ -305,7 +307,7 @@ export const styles = css`
     align-items: center;
     justify-content: center;
     text-align: center;
-    gap: 8px;
+    gap: 12px;
     width: 100%;
     min-width: 0;
   }
@@ -320,12 +322,13 @@ export const styles = css`
     isolation: isolate;
   }
   .cover {
+    z-index: 0;
     width: min(100%, clamp(240px, 52cqw, 390px));
     aspect-ratio: 1;
     border: 1px solid rgba(255, 255, 255, 0.22);
     box-shadow:
-      0 24px 54px rgba(0, 0, 0, 0.68),
-      0 0 54px -10px var(--accent-glow);
+      0 10px 28px rgba(0, 0, 0, 0.42),
+      0 0 40px -10px var(--accent-glow);
     flex: none;
   }
   :host(:fullscreen) ha-card .metadata,
@@ -336,7 +339,7 @@ export const styles = css`
   ha-card.kiosk .cover {
     width: auto;
     max-width: calc(100vw - 32px);
-    height: min(calc(100vw - 32px), max(140px, calc(100% - 56px)));
+    height: min(calc(100vw - 32px), max(140px, calc(100% - 62px)));
   }
   .cover svg {
     width: 28%;
@@ -418,15 +421,17 @@ export const styles = css`
     display: block;
   }
   .track-meta {
+    position: relative;
+    z-index: 2;
     width: 100%;
     max-width: 480px;
     min-width: 0;
   }
   .track-meta p {
-    margin-top: 2px;
-    font-size: 11px;
-    color: #c2c0d4;
-    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7);
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: rgba(255, 255, 255, 0.86);
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
   }
   .metadata div,
   .summary {
@@ -444,22 +449,23 @@ export const styles = css`
   .dock {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 10px;
     flex: none;
     width: 100%;
   }
   .progress {
     font:
-      10px ui-monospace,
+      11px ui-monospace,
       monospace;
-    gap: 8px;
+    color: rgba(255, 255, 255, 0.78);
+    gap: 10px;
   }
   input[type="range"] {
     accent-color: var(--accent-primary);
     cursor: pointer;
     min-width: 0;
     width: 100%;
-    height: 22px;
+    height: 18px;
     margin: 0;
   }
   .controls {
