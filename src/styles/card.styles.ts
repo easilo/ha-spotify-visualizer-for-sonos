@@ -69,7 +69,7 @@ export const styles = css`
     min-height: 0;
     border-radius: 0;
     border: none;
-    padding: clamp(12px, 2vw, 20px) clamp(14px, 2.5vw, 24px);
+    padding: 8px 16px 12px;
     overflow: hidden;
   }
   .viz-bg,
@@ -80,7 +80,7 @@ export const styles = css`
   }
   .viz-bg {
     z-index: 0;
-    opacity: 0.72;
+    opacity: 0.92;
     contain: layout paint;
   }
   .viz-bg sonos-visualizer-canvas {
@@ -91,17 +91,17 @@ export const styles = css`
     z-index: 1;
     background:
       radial-gradient(
-        circle at 50% 44%,
-        rgba(10, 9, 20, 0.52) 0%,
-        rgba(10, 9, 20, 0.14) 48%,
-        rgba(10, 9, 20, 0.62) 100%
+        circle at 50% 46%,
+        rgba(10, 9, 20, 0.42) 0%,
+        rgba(10, 9, 20, 0.08) 54%,
+        rgba(10, 9, 20, 0.28) 100%
       ),
       linear-gradient(
         to bottom,
-        rgba(10, 9, 20, 0.52) 0%,
-        transparent 14%,
-        transparent 76%,
-        rgba(10, 9, 20, 0.78) 100%
+        rgba(10, 9, 20, 0.36) 0%,
+        transparent 12%,
+        transparent 78%,
+        rgba(10, 9, 20, 0.74) 100%
       );
   }
   .card-header,
@@ -192,10 +192,10 @@ export const styles = css`
   .badge {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 26px;
-    padding: 0 10px;
-    font-size: 10px;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    font-size: 11px;
     letter-spacing: 0.02em;
     max-width: 34%;
     overflow: hidden;
@@ -208,8 +208,8 @@ export const styles = css`
     flex: none;
   }
   .badge .dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: #4ade80;
     box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
@@ -222,40 +222,40 @@ export const styles = css`
   .actions > button {
     position: relative;
     flex: none;
-    min-width: 28px;
-    min-height: 28px;
-    height: 28px;
-    padding: 0 7px;
-    gap: 4px;
-    font-size: 10px;
+    min-width: 36px;
+    min-height: 36px;
+    height: 36px;
+    padding: 0 10px;
+    gap: 6px;
+    font-size: 12px;
     font-weight: 600;
     line-height: 1;
-    background: rgba(255, 255, 255, 0.06);
-    border-color: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.18);
     -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
   }
   .actions > button svg {
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 18px;
   }
   .btn-label {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 110px;
+    max-width: 120px;
   }
   .count-badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
     border-radius: 99px;
     background: var(--accent-primary);
     color: #090810;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 800;
   }
   button {
@@ -328,9 +328,15 @@ export const styles = css`
       0 0 54px -10px var(--accent-glow);
     flex: none;
   }
+  :host(:fullscreen) ha-card .metadata,
+  ha-card.kiosk .metadata {
+    height: 100%;
+  }
   :host(:fullscreen) ha-card .cover,
   ha-card.kiosk .cover {
-    width: min(calc(100vw - 32px), max(200px, calc(100dvh - 175px)));
+    width: auto;
+    max-width: calc(100vw - 32px);
+    height: min(calc(100vw - 32px), max(140px, calc(100% - 56px)));
   }
   .cover svg {
     width: 28%;
@@ -806,13 +812,17 @@ export const styles = css`
   }
   @container (width < 400px) {
     .actions {
-      gap: 3px;
+      gap: 4px;
     }
     .actions > button {
-      min-width: 26px;
-      height: 26px;
-      min-height: 26px;
-      padding: 0 5px;
+      min-width: 30px;
+      height: 30px;
+      min-height: 30px;
+      padding: 0 6px;
+    }
+    .actions > button svg {
+      width: 16px;
+      height: 16px;
     }
     .badge {
       padding: 0 8px;
@@ -825,11 +835,11 @@ export const styles = css`
   @media (height < 640px) {
     :host(:fullscreen) ha-card,
     ha-card.kiosk {
-      padding: 10px 14px;
+      padding: 6px 12px 10px;
     }
     :host(:fullscreen) ha-card .cover,
     ha-card.kiosk .cover {
-      width: min(calc(100vw - 32px), max(160px, calc(100dvh - 155px)));
+      height: min(calc(100vw - 24px), max(120px, calc(100% - 52px)));
     }
   }
   @media (prefers-reduced-transparency: reduce) {

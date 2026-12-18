@@ -6,12 +6,12 @@ export const wavyForm: VisualizerPlugin = {
     ctx.globalCompositeOperation = f.background ? "screen" : "lighter";
     ctx.shadowColor = f.palette.glow;
     ctx.shadowBlur = f.preview || f.background ? 0 : 10;
-    const count = f.background ? 6 : 12;
+    ctx.lineCap = "round";
+    const count = f.background ? 8 : 12;
     for (let i = 0; i < count; i++) {
       ctx.beginPath();
       ctx.moveTo(0, h / 2);
-      ctx.strokeStyle = i % 2 ? f.palette.primary : f.palette.secondary;
-      ctx.globalAlpha = f.background ? 0.24 : 0.5;
+      const color = i % 2 ? f.palette.primary : f.palette.secondary;
       let y = h / 2;
       for (let j = 1; j <= 8; j++) {
         const mid = (w * (j - 0.5)) / 8;
@@ -22,7 +22,19 @@ export const wavyForm: VisualizerPlugin = {
         ctx.bezierCurveTo(mid, y, mid, next, (w * j) / 8, next);
         y = next;
       }
-      ctx.stroke();
+      ctx.strokeStyle = color;
+      if (f.background) {
+        ctx.lineWidth = 6.5;
+        ctx.globalAlpha = 0.18;
+        ctx.stroke();
+        ctx.lineWidth = 2.4;
+        ctx.globalAlpha = 0.65;
+        ctx.stroke();
+      } else {
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = 0.5;
+        ctx.stroke();
+      }
     }
   },
 };

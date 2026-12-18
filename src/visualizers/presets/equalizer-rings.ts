@@ -6,7 +6,8 @@ export const equalizerRings: VisualizerPlugin = {
     ctx.translate(w / 2, h / 2);
     const rx = f.background ? Math.max(w, h) : w;
     const ry = f.background ? Math.max(w, h) : h;
-    const alphaScale = f.background ? 0.55 : 1;
+    const alphaScale = f.background ? 0.8 : 1;
+    ctx.lineWidth = f.background ? 2 : 1;
     for (let j = 0; j < 18; j++) {
       const depth = (j + (f.time % 1)) / 18;
       ctx.strokeStyle = j % 2 ? f.palette.primary : f.palette.secondary;
