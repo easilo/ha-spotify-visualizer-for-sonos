@@ -49,11 +49,11 @@ export function themeId(
   helper?: string,
   configTheme?: ThemeId | string,
 ): ThemeId {
-  if (isThemeId(configTheme)) return configTheme;
   const global = helper ? hass.states[helper]?.state : undefined;
   if (isThemeId(global)) return global;
   const local = read("theme");
   if (isThemeId(local)) return local;
+  if (isThemeId(configTheme)) return configTheme;
   return DEFAULT_THEME;
 }
 

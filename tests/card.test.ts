@@ -1462,7 +1462,8 @@ it("applies default album theme, respects YAML theme, and switches live via Appe
   await card.updateComplete;
   expect(card.dataset.theme).toBe("album");
 
-  // Explicit YAML theme wins on load
+  // Explicit YAML theme applies as default when localStorage is empty, and user pick overrides it
+  localStorage.clear();
   card.setConfig({
     type: "custom:spotify-sonos-card",
     speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
@@ -1473,4 +1474,16 @@ it("applies default album theme, respects YAML theme, and switches live via Appe
   card.hass = { ...hass };
   await card.updateComplete;
   expect(card.dataset.theme).toBe("dark-technical");
+
+  localStorage.setItem("spotify-sonos-card:theme", "album");
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    theme: "dark-technical",
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
 });

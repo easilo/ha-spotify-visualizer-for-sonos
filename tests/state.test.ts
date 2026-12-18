@@ -925,7 +925,7 @@ it("validates theme and theme_select_entity config fields", () => {
   ).toThrow("Invalid theme_select_entity.");
 });
 
-it("resolves themeId in order: config > helper > localStorage > default, falling through invalid values", async () => {
+it("resolves themeId in order: helper > localStorage > config > default, falling through invalid values", async () => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => storage.get(k) ?? null,
@@ -937,26 +937,27 @@ it("resolves themeId in order: config > helper > localStorage > default, falling
     const helper = "input_select.card_theme";
     expect(themeId(hass)).toBe("album");
 
-    storage.set("spotify-sonos-card:theme", "dark-technical");
-    expect(themeId(hass, helper)).toBe("dark-technical");
+    // Config acts as default when no helper or localStorage is set
+    expect(themeId(hass, helper, "dark-technical")).toBe("dark-technical");
 
-    // Invalid localStorage falls through to default
+    // localStorage overrides config so Appearance overlay picks persist
+    storage.set("spotify-sonos-card:theme", "album");
+    expect(themeId(hass, helper, "dark-technical")).toBe("album");
+
+    // Invalid localStorage falls through to config
     storage.set("spotify-sonos-card:theme", "invalid");
+    expect(themeId(hass, helper, "dark-technical")).toBe("dark-technical");
     expect(themeId(hass, helper)).toBe("album");
 
-    // Helper overrides localStorage
+    // Helper overrides localStorage and config
     storage.set("spotify-sonos-card:theme", "album");
     hass.states[helper] = { state: "dark-technical", attributes: {} };
-    expect(themeId(hass, helper)).toBe("dark-technical");
+    expect(themeId(hass, helper, "album")).toBe("dark-technical");
 
     // Invalid helper falls through to localStorage
     storage.set("spotify-sonos-card:theme", "dark-technical");
     hass.states[helper] = { state: "unknown", attributes: {} };
-    expect(themeId(hass, helper)).toBe("dark-technical");
-
-    // Config wins over helper and localStorage
-    hass.states[helper] = { state: "album", attributes: {} };
-    expect(themeId(hass, helper, "dark-technical")).toBe("dark-technical");
+    expect(themeId(hass, helper, "album")).toBe("dark-technical");
 
     // selectTheme calls input_select.select_option and saves to localStorage even if service fails
     await selectTheme(hass, "dark-technical", helper);

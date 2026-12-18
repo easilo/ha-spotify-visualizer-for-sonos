@@ -1,6 +1,7 @@
 import "./src/index";
 import type { SpotifySonosCard } from "./src/card";
 import type { CardConfig, Hass, ThemeId } from "./src/types";
+import { save as savePref } from "./src/state/preferences";
 import { parse } from "yaml";
 import example from "./ha-config/example-card.yaml?raw";
 
@@ -212,11 +213,13 @@ const hass: Hass = {
 };
 const initialTheme: ThemeId =
   themeSelect?.value === "album" ? "album" : "dark-technical";
+savePref("theme", initialTheme);
 card.setConfig({ ...config, theme: initialTheme });
 if (themeSelect) {
   themeSelect.value = initialTheme;
   themeSelect.onchange = () => {
     const next = themeSelect.value === "album" ? "album" : "dark-technical";
+    savePref("theme", next);
     card.setConfig({ ...config, theme: next });
     sync();
   };

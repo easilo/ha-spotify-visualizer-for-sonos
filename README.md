@@ -52,7 +52,7 @@ Two visual themes are built in:
 
 Switch themes live from the **Appearance** overlay in the top bar (saved per browser in `localStorage`), set `theme: dark-technical` in card YAML to choose a default, or configure `theme_select_entity` with an `input_select` helper containing options `album` and `dark-technical` to sync the active theme across tablets.
 
-Resolution order: YAML `theme` → `theme_select_entity` state → `localStorage` → `album`.
+Resolution order: `theme_select_entity` state → `localStorage` → YAML `theme` → `album` (so Appearance overlay picks persist across reloads even when a YAML default is set).
 
 ### Visualizer behavior
 Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
