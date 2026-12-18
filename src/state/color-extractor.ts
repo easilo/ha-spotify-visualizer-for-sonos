@@ -63,53 +63,105 @@ export const pink: VisualizerPalette = {
   surface: "#0d0d16",
 };
 
+interface HueCluster {
+  hue: number;
+  sat: number;
+  light: number;
+  weight: number;
+  count: number;
+}
+
 function makePalette(
   hue: number,
   saturation: number,
   light: number,
+  secondaryCluster?: { hue: number; sat: number; light: number },
+  monochrome = false,
 ): VisualizerPalette {
-  const secondaryHue = (hue + 26) % 360;
-  const secondarySat = Math.min(98, saturation + 10);
-  const secondaryLight = Math.min(82, Math.max(68, light + 12));
-  const tintSat = Math.min(48, Math.round(saturation * 0.55));
+  const secondaryHue = secondaryCluster
+    ? secondaryCluster.hue
+    : (hue + 26) % 360;
+  const secondarySat = secondaryCluster
+    ? secondaryCluster.sat
+    : Math.min(98, saturation + 10);
+  const secondaryLight = secondaryCluster
+    ? secondaryCluster.light
+    : Math.min(82, Math.max(68, light + 12));
+  const tintSat = monochrome ? 12 : Math.min(48, Math.round(saturation * 0.55));
+  const tintLight = monochrome ? 9 : 10;
+  const tintAlpha = monochrome ? ".88" : ".82";
   const borderSat = Math.min(76, Math.round(saturation * 0.85));
+  const glow = monochrome
+    ? `hsl(${hue} 20% 42% / .16)`
+    : `hsl(${hue} ${Math.min(96, saturation + 8)}% 56% / .40)`;
+  const glowSecondary = monochrome
+    ? `hsl(${secondaryHue} ${Math.min(40, secondarySat)}% 38% / .12)`
+    : `hsl(${secondaryHue} ${Math.min(92, secondarySat + 4)}% 54% / .22)`;
   return {
     primary: `hsl(${hue} ${saturation}% ${light}%)`,
     onPrimary: contrastOnHsl(hue, saturation, light),
     secondary: `hsl(${secondaryHue} ${secondarySat}% ${secondaryLight}%)`,
-    glow: `hsl(${hue} ${Math.min(96, saturation + 8)}% 56% / .40)`,
-    glowSecondary: `hsl(${secondaryHue} ${Math.min(92, saturation + 4)}% 54% / .22)`,
-    tint: `hsl(${hue} ${tintSat}% 10% / .82)`,
+    glow,
+    glowSecondary,
+    tint: `hsl(${hue} ${tintSat}% ${tintLight}% / ${tintAlpha})`,
     border: `hsl(${hue} ${borderSat}% 66% / .36)`,
     surface: "#0d0d16",
   };
 }
 
+const SAMPLE_SIZE = 32;
+const BIN_COUNT = 24;
+const MIN_SECONDARY_HUE_DIFF = 40;
+const MIN_SECONDARY_WEIGHT_RATIO = 0.18;
+const MIN_PRIMARY_COVERAGE = 0.04;
+
+function hueDistance(a: number, b: number): number {
+  const diff = Math.abs(a - b) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
 function accumulate(pixels: Uint8ClampedArray, minDelta: number) {
-  // Accumulate neighboring hues so one bright logo cannot overpower the cover.
-  const bins = Array.from({ length: 24 }, () => ({
+  const bins = Array.from({ length: BIN_COUNT }, () => ({
     weight: 0,
-    hue: 0,
+    count: 0,
+    sin: 0,
+    cos: 0,
+    sat: 0,
     light: 0,
   }));
+  const isGrid = pixels.length === SAMPLE_SIZE * SAMPLE_SIZE * 4;
   let opaque = 0;
   let lumaSum = 0;
+
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] < 128) continue;
     opaque++;
-    const r = pixels[i] / 255,
-      g = pixels[i + 1] / 255,
-      b = pixels[i + 2] / 255;
-    const max = Math.max(r, g, b),
-      min = Math.min(r, g, b),
-      delta = max - min,
-      l = (max + min) / 2;
+    const r = pixels[i] / 255;
+    const g = pixels[i + 1] / 255;
+    const b = pixels[i + 2] / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const delta = max - min;
+    const l = (max + min) / 2;
     const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     lumaSum += luma;
-    if (delta < minDelta) continue;
+
+    if (delta < minDelta || l > 0.92 || l < 0.06) continue;
+
+    let edgeWeight = 1;
+    if (isGrid) {
+      const idx = i / 4;
+      const x = idx % SAMPLE_SIZE;
+      const y = (idx - x) / SAMPLE_SIZE;
+      if (x < 2 || x >= SAMPLE_SIZE - 2 || y < 2 || y >= SAMPLE_SIZE - 2) {
+        edgeWeight = 0.5;
+      }
+    }
+
     const s = delta / (1 - Math.abs(2 * l - 1));
-    const weight = s * (0.25 + 0.75 * luma);
-    const hue = Math.round(
+    // Weight by chroma (delta) rather than raw HSL s so near-white cream tones do not spike.
+    const weight = edgeWeight * delta * (0.3 + 0.7 * luma);
+    const hueDeg =
       (360 +
         60 *
           (max === r
@@ -117,39 +169,105 @@ function accumulate(pixels: Uint8ClampedArray, minDelta: number) {
             : max === g
               ? (b - r) / delta + 2
               : (r - g) / delta + 4)) %
-        360,
-    );
-    const bin = bins[Math.round(hue / 15) % bins.length];
+      360;
+    const rad = (hueDeg * Math.PI) / 180;
+    const bin = bins[Math.round(hueDeg / 15) % BIN_COUNT];
     bin.weight += weight;
-    bin.hue += (hue > 352 ? hue - 360 : hue) * weight;
+    bin.count += 1;
+    bin.sin += Math.sin(rad) * weight;
+    bin.cos += Math.cos(rad) * weight;
+    bin.sat += s * weight;
     bin.light += l * weight;
   }
-  const best = bins.reduce((a, b) => (a.weight >= b.weight ? a : b));
-  return { best, opaque, avgLuma: opaque ? lumaSum / opaque : 0 };
+
+  // Score each bin with a 3-bin circular window so colors on 15deg boundaries do not split votes.
+  const clusters: HueCluster[] = [];
+  for (let i = 0; i < BIN_COUNT; i++) {
+    const center = bins[i];
+    if (center.weight <= 0) continue;
+    const prev = bins[(i + BIN_COUNT - 1) % BIN_COUNT];
+    const next = bins[(i + 1) % BIN_COUNT];
+    const w = center.weight + 0.35 * (prev.weight + next.weight);
+    const sin = center.sin + 0.35 * (prev.sin + next.sin);
+    const cos = center.cos + 0.35 * (prev.cos + next.cos);
+    const sat = (center.sat + 0.35 * (prev.sat + next.sat)) / w;
+    const light = (center.light + 0.35 * (prev.light + next.light)) / w;
+    const hue =
+      (Math.round((Math.atan2(sin, cos) * 180) / Math.PI) + 360) % 360;
+    const count = center.count + Math.round(0.35 * (prev.count + next.count));
+    clusters.push({ hue, sat, light, weight: w, count });
+  }
+  clusters.sort((a, b) => b.weight - a.weight);
+
+  const primary = clusters[0];
+  const secondary = primary
+    ? clusters.find(
+        (c) =>
+          hueDistance(c.hue, primary.hue) >= MIN_SECONDARY_HUE_DIFF &&
+          c.weight >= primary.weight * MIN_SECONDARY_WEIGHT_RATIO,
+      )
+    : undefined;
+
+  return {
+    primary,
+    secondary,
+    opaque,
+    avgLuma: opaque ? lumaSum / opaque : 0,
+  };
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
 }
 
 export function scorePalette(pixels: Uint8ClampedArray): VisualizerPalette {
   const vibrant = accumulate(pixels, 0.12);
-  if (vibrant.best.weight > 0) {
-    const hue = (Math.round(vibrant.best.hue / vibrant.best.weight) + 360) % 360;
-    const light = Math.max(
-      52,
-      Math.min(68, Math.round((100 * vibrant.best.light) / vibrant.best.weight)),
-    );
-    return makePalette(hue, 88, light);
+  const hasCoverage = (cluster: HueCluster | undefined, opaque: number) =>
+    !!cluster &&
+    cluster.weight > 0 &&
+    (opaque <= 4 || cluster.count / opaque >= MIN_PRIMARY_COVERAGE);
+
+  if (hasCoverage(vibrant.primary, vibrant.opaque)) {
+    const p = vibrant.primary!;
+    const sat = clampInt(p.sat * 100, 36, 88);
+    const light = clampInt(p.light * 100, 52, 68);
+    const sec = vibrant.secondary
+      ? {
+          hue: vibrant.secondary.hue,
+          sat: clampInt(vibrant.secondary.sat * 100, 42, 92),
+          light: clampInt(vibrant.secondary.light * 100 + 8, 64, 82),
+        }
+      : undefined;
+    return makePalette(p.hue, sat, light, sec);
   }
+
   const muted = accumulate(pixels, 0.04);
-  if (muted.best.weight > 0) {
-    const hue = (Math.round(muted.best.hue / muted.best.weight) + 360) % 360;
-    const light = Math.max(
-      54,
-      Math.min(72, Math.round((100 * muted.best.light) / muted.best.weight)),
-    );
-    return makePalette(hue, 42, light);
+  if (hasCoverage(muted.primary, muted.opaque)) {
+    const p = muted.primary!;
+    const sat = clampInt(p.sat * 100, 28, 46);
+    const light = clampInt(p.light * 100, 54, 72);
+    const sec = muted.secondary
+      ? {
+          hue: muted.secondary.hue,
+          sat: clampInt(muted.secondary.sat * 100, 32, 54),
+          light: clampInt(muted.secondary.light * 100 + 8, 64, 82),
+        }
+      : undefined;
+    return makePalette(p.hue, sat, light, sec);
   }
+
   if (!vibrant.opaque) return neutral;
-  const light = Math.max(58, Math.min(78, Math.round(58 + vibrant.avgLuma * 20)));
-  return makePalette(220, 14, light);
+  // Monochrome or mostly-white cover: keep the background dark and use crisp silver-white accents.
+  const light = clampInt(58 + vibrant.avgLuma * 20, 58, 78);
+  const accentHint =
+    vibrant.primary && vibrant.primary.count / vibrant.opaque >= 0.01
+      ? {
+          hue: vibrant.primary.hue,
+          sat: clampInt(vibrant.primary.sat * 100, 36, 72),
+          light: 74,
+        }
+      : undefined;
+  return makePalette(220, 14, light, accentHint, true);
 }
 
 const DEFAULT_IMAGE_TIMEOUT_MS = 3500;
@@ -239,16 +357,40 @@ async function loadImage(
   });
 }
 
+const PALETTE_CACHE_MAX = 50;
+const paletteCache = new Map<string, VisualizerPalette>();
+
+export function clearPaletteCache() {
+  paletteCache.clear();
+}
+
+function readCachedPalette(src: string): VisualizerPalette | undefined {
+  const hit = paletteCache.get(src);
+  if (!hit) return undefined;
+  paletteCache.delete(src);
+  paletteCache.set(src, hit);
+  return hit;
+}
+
+function writeCachedPalette(src: string, palette: VisualizerPalette) {
+  paletteCache.delete(src);
+  paletteCache.set(src, palette);
+  if (paletteCache.size > PALETTE_CACHE_MAX) {
+    const oldest = paletteCache.keys().next().value;
+    if (oldest !== undefined) paletteCache.delete(oldest);
+  }
+}
+
 export async function extractPaletteFromImage(
   image: HTMLImageElement,
 ): Promise<VisualizerPalette | null> {
   try {
     const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 24;
+    canvas.width = canvas.height = SAMPLE_SIZE;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    ctx.drawImage(image, 0, 0, 24, 24);
-    return scorePalette(ctx.getImageData(0, 0, 24, 24).data);
+    ctx.drawImage(image, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    return scorePalette(ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data);
   } catch {
     return null;
   }
@@ -260,10 +402,14 @@ export async function extractPaletteOrNull(
   timeoutMs = DEFAULT_IMAGE_TIMEOUT_MS,
 ): Promise<VisualizerPalette | null> {
   if (signal?.aborted) return null;
+  const cached = readCachedPalette(src);
+  if (cached) return cached;
   try {
     const image = await loadImage(src, timeoutMs, signal);
     if (signal?.aborted) return null;
-    return await extractPaletteFromImage(image);
+    const palette = await extractPaletteFromImage(image);
+    if (palette) writeCachedPalette(src, palette);
+    return palette;
   } catch {
     return null;
   }

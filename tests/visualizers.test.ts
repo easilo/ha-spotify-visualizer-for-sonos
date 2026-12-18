@@ -42,17 +42,19 @@ it.each(presets)("draws visible pixels for $id at 2x scale", ({ create }) => {
     expect(ctx.getImageData(0, 0, 640, 360).data.some((v) => v > 0)).toBe(true);
   }
 });
-it("extracts neutral monochrome tones instead of hot pink and clamps lightness", () => {
+it("extracts neutral monochrome tones with dark background and clamps lightness", () => {
   expect(scorePalette(new Uint8ClampedArray([10, 250, 5, 0]))).toBe(neutral);
   const mono = scorePalette(
     new Uint8ClampedArray([255, 255, 255, 255, 10, 250, 5, 0]),
   );
   expect(mono.primary).toBe("hsl(220 14% 78%)");
+  expect(mono.surface).toBe("#0d0d16");
+  expect(mono.tint).toBe("hsl(220 12% 9% / .88)");
   expect(scorePalette(new Uint8ClampedArray([0, 0, 255, 255])).primary).toBe(
     "hsl(240 88% 52%)",
   );
   expect(scorePalette(new Uint8ClampedArray([120, 130, 145, 255])).primary).toBe(
-    "hsl(216 42% 54%)",
+    "hsl(216 28% 54%)",
   );
 });
 it("chooses the dominant album hue over a single bright highlight", () => {
@@ -64,6 +66,38 @@ it("chooses the dominant album hue over a single bright highlight", () => {
     255,
   ]);
   expect(scorePalette(pixels).primary).toBe("hsl(240 88% 52%)");
+});
+it("extracts a real secondary color, preserves natural saturation, and keeps mostly-white covers dark", () => {
+  // Two-tone cover (cyan + orange): secondary comes from orange, not cyan + 26deg
+  const twoTone = new Uint8ClampedArray([
+    ...Array(60).fill([0, 200, 220, 255]).flat(),
+    ...Array(40).fill([235, 110, 20, 255]).flat(),
+  ]);
+  const twoTonePalette = scorePalette(twoTone);
+  expect(twoTonePalette.primary).toMatch(/^hsl\(18[4-6] /);
+  expect(twoTonePalette.secondary).toMatch(/^hsl\(2[4-8] /);
+
+  // Earthy muted-vibrant cover keeps natural saturation instead of jumping to 88%
+  const earthy = new Uint8ClampedArray(
+    Array(20).fill([180, 125, 95, 255]).flat(),
+  );
+  const earthySat = Number(
+    scorePalette(earthy).primary.match(/^hsl\(\d+ (\d+)%/)?.[1],
+  );
+  expect(earthySat).toBeGreaterThanOrEqual(36);
+  expect(earthySat).toBeLessThan(65);
+
+  // Mostly white cover with 2% red accent stays dark monochrome instead of turning neon red
+  const mostlyWhite = new Uint8ClampedArray([
+    ...Array(98).fill([252, 252, 252, 255]).flat(),
+    ...Array(2).fill([220, 20, 20, 255]).flat(),
+  ]);
+  const whitePalette = scorePalette(mostlyWhite);
+  expect(whitePalette.primary).toMatch(/^hsl\(220 14% 7[78]%\)$/);
+  expect(whitePalette.tint).toBe("hsl(220 12% 9% / .88)");
+  expect(whitePalette.surface).toBe("#0d0d16");
+  // Subtle red accent is still preserved as secondary
+  expect(whitePalette.secondary).toMatch(/^hsl\(0 /);
 });
 
 it("flatlines when silent while playing (muted, zero volume, or near-silent track)", () => {

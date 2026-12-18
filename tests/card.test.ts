@@ -6,6 +6,7 @@ import { SpotifySonosCard as SpotifySonosCardClass } from "../src/card";
 import type { Hass } from "../src/types";
 import { presetId, selectPreset } from "../src/state/preferences";
 import {
+  clearPaletteCache,
   extractPalette,
   isCrossOrigin,
   neutral,
@@ -25,6 +26,7 @@ beforeEach(async () => {
   localStorage.clear();
   sessionStorage.clear();
   clearAudioFeaturesCache();
+  clearPaletteCache();
   hass = {
     callService,
     callWS,
