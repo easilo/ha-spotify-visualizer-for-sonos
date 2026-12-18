@@ -109,41 +109,91 @@ export function scorePalette(pixels: Uint8ClampedArray): VisualizerPalette {
   return makePalette(220, 14, light);
 }
 
+const DEFAULT_IMAGE_TIMEOUT_MS = 3500;
+
 export function isCrossOrigin(src: string): boolean {
   if (
-    src.startsWith("/") ||
+    (src.startsWith("/") && !src.startsWith("//")) ||
     src.startsWith("data:") ||
     src.startsWith("blob:")
   )
     return false;
   try {
     const base = globalThis.location?.href;
-    if (!base) return true;
+    if (!base || base === "about:blank") return true;
     return new URL(src, base).origin !== new URL(base).origin;
   } catch {
-    return false;
+    return src.startsWith("//");
   }
 }
 
-async function loadImage(src: string): Promise<HTMLImageElement> {
+async function loadImage(
+  src: string,
+  timeoutMs = DEFAULT_IMAGE_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<HTMLImageElement> {
+  if (signal?.aborted) {
+    throw new Error("Image load aborted");
+  }
+
   const image = new Image();
   if (isCrossOrigin(src)) image.crossOrigin = "anonymous";
-  if (typeof image.decode === "function") {
-    image.src = src;
-    try {
-      await image.decode();
-      return image;
-    } catch (err) {
-      if (image.complete && image.naturalWidth > 0) return image;
-      throw err;
+
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    let settled = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+        timerId = undefined;
+      }
+      signal?.removeEventListener("abort", onAbort);
+      image.onload = null;
+      image.onerror = null;
+    };
+
+    const finish = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) {
+        image.src = "";
+        reject(err);
+      } else {
+        resolve(image);
+      }
+    };
+
+    const onAbort = () => finish(new Error("Image load aborted"));
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timerId = setTimeout(
+        () => finish(new Error("Image load timed out")),
+        timeoutMs,
+      );
     }
-  }
-  await new Promise<void>((resolve, reject) => {
-    image.onload = () => resolve();
-    image.onerror = () => reject(new Error("Image load failed"));
-    image.src = src;
+
+    if (typeof image.decode === "function") {
+      image.src = src;
+      image.decode().then(
+        () => finish(),
+        (err) => {
+          if (!settled && image.complete && image.naturalWidth > 0) {
+            finish();
+          } else {
+            finish(err ?? new Error("Image load failed"));
+          }
+        },
+      );
+    } else {
+      image.onload = () => finish();
+      image.onerror = () => finish(new Error("Image load failed"));
+      image.src = src;
+    }
   });
-  return image;
 }
 
 export async function extractPaletteFromImage(
@@ -163,24 +213,36 @@ export async function extractPaletteFromImage(
 
 export async function extractPaletteOrNull(
   src: string,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_IMAGE_TIMEOUT_MS,
 ): Promise<VisualizerPalette | null> {
+  if (signal?.aborted) return null;
   try {
-    const image = await loadImage(src);
+    const image = await loadImage(src, timeoutMs, signal);
+    if (signal?.aborted) return null;
     return await extractPaletteFromImage(image);
   } catch {
     return null;
   }
 }
 
-export async function extractPalette(src: string): Promise<VisualizerPalette> {
-  return (await extractPaletteOrNull(src)) ?? neutral;
+export async function extractPalette(
+  src: string,
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_IMAGE_TIMEOUT_MS,
+): Promise<VisualizerPalette> {
+  return (await extractPaletteOrNull(src, signal, timeoutMs)) ?? neutral;
 }
 
 export async function extractPaletteFromSources(
   sources: string[],
+  signal?: AbortSignal,
+  timeoutMs = DEFAULT_IMAGE_TIMEOUT_MS,
 ): Promise<VisualizerPalette | null> {
   for (const src of sources) {
-    const palette = await extractPaletteOrNull(src);
+    if (signal?.aborted) return null;
+    const palette = await extractPaletteOrNull(src, signal, timeoutMs);
+    if (signal?.aborted) return null;
     if (palette) return palette;
   }
   return null;

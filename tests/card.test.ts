@@ -2,6 +2,7 @@
 import { it, expect, vi, beforeEach, afterEach } from "vitest";
 import "../src/index";
 import type { SpotifySonosCard } from "../src/card";
+import { SpotifySonosCard as SpotifySonosCardClass } from "../src/card";
 import type { Hass } from "../src/types";
 import { presetId, selectPreset } from "../src/state/preferences";
 import {
@@ -37,7 +38,10 @@ beforeEach(async () => {
           volume_level: 0.25,
         },
       },
-      "media_player.sp": { state: "playing", attributes: { source: "Den" } },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Title" },
+      },
     },
   };
   card = document.createElement("spotify-sonos-card") as SpotifySonosCard;
@@ -60,18 +64,32 @@ afterEach(() => {
   vi.useRealTimers();
 });
 it("stops animation while hidden and disconnects observers on removal", async () => {
-  const observe = vi.fn();
+  let onResize: ResizeObserverCallback | undefined;
+  const observe = vi.fn((target: Element) => {
+    onResize?.(
+      [
+        {
+          target,
+          contentRect: { width: 320, height: 180 },
+        } as ResizeObserverEntry,
+      ],
+      {} as ResizeObserver,
+    );
+  });
   const disconnect = vi.fn();
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(cb: ResizeObserverCallback) {
+        onResize = cb;
+      }
       observe = observe;
       disconnect = disconnect;
     },
   );
-  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(
-    {} as CanvasRenderingContext2D,
-  );
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    setTransform: vi.fn(),
+  } as unknown as CanvasRenderingContext2D);
   const request = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(41);
   const cancel = vi.spyOn(window, "cancelAnimationFrame");
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -127,16 +145,27 @@ it("debounces volume and cancels pending writes when detached", async () => {
   expect(callService).toHaveBeenCalledTimes(1);
 });
 it("discards late results from a previous query", async () => {
-  button("Search Spotify").click();
-  await card.updateComplete;
-  const input = root.querySelector<HTMLInputElement>('input[type="search"]')!;
   let resolveFirst!: (value: unknown) => void;
   const first = new Promise((resolve) => {
     resolveFirst = resolve;
   });
-  callWS
-    .mockReturnValueOnce(first)
-    .mockResolvedValueOnce({ response: { result: { items: [] } } });
+  callWS.mockImplementation((msg: { service?: string; service_data?: { criteria?: string } }) => {
+    if (
+      msg.service === "get_playlist_favorites" ||
+      msg.service === "get_player_recent_tracks"
+    ) {
+      return Promise.resolve({ response: { result: { items: [] } } });
+    }
+    if (msg.service === "search_tracks") {
+      return msg.service_data?.criteria === "daft"
+        ? first
+        : Promise.resolve({ response: { result: { items: [] } } });
+    }
+    return Promise.resolve({ response: { result: { items: [] } } });
+  });
+  button("Search Spotify").click();
+  await card.updateComplete;
+  const input = root.querySelector<HTMLInputElement>('input[type="search"]')!;
   for (const value of ["daft", "new"]) {
     input.value = value;
     input.dispatchEvent(new Event("input"));
@@ -231,13 +260,9 @@ it("always follows album cover colors without hot pink lock and updates both hos
     card.hass = { ...hass };
     await vi.advanceTimersByTimeAsync(1);
     const expected = `hsl(${hue} 88% 52%)`;
-    expect(root.querySelector("ha-card")!.getAttribute("style")).toContain(
-      "--accent-primary:" + expected,
-    );
-    expect(root.querySelector("ha-card")!.getAttribute("style")).toContain(
-      "--accent-tint:",
-    );
+    expect(root.querySelector("ha-card")!.getAttribute("style")).toBeNull();
     expect(card.style.getPropertyValue("--accent-primary")).toBe(expected);
+    expect(card.style.getPropertyValue("--accent-tint")).toBeTruthy();
     expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
       palette: { primary: expected },
     });
@@ -282,6 +307,7 @@ it("steps group and speaker volume with minus and plus buttons", async () => {
     entity_id: id,
     volume_level: 0.35,
   });
+  await vi.advanceTimersByTimeAsync(1500);
   hass.states[id]!.attributes.volume_level = 0.03;
   card.hass = { ...hass };
   await card.updateComplete;
@@ -579,4 +605,454 @@ it("syncs timeline when seeking backwards or forwards on the Spotify phone app",
   card.hass = { ...hass };
   await card.updateComplete;
   expect(root.querySelector(".progress span")!.textContent).toBe("2:15");
+});
+
+it("exposes getStubConfig and getGridOptions", () => {
+  const stub = SpotifySonosCardClass.getStubConfig();
+  expect(stub.type).toBe("custom:spotify-sonos-card");
+  expect(stub.spotifyplus_entity).toBeTruthy();
+  expect(stub.default_speaker).toBeTruthy();
+  expect(stub.speakers.length).toBeGreaterThan(0);
+  expect(card.getGridOptions()).toEqual({
+    columns: 12,
+    min_columns: 6,
+    rows: 6,
+    min_rows: 5,
+  });
+});
+
+it("allows concurrent rapid actions like double Next and seek during an in-flight call", async () => {
+  let resolveFirst!: () => void;
+  callService.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      }),
+  );
+  button("Next").click();
+  button("Next").click();
+  const seekInput = root.querySelector<HTMLInputElement>('[aria-label="Seek"]')!;
+  seekInput.value = "30";
+  seekInput.dispatchEvent(new Event("change"));
+  expect(callService).toHaveBeenCalledWith("media_player", "media_next_track", {
+    entity_id: id,
+  });
+  expect(
+    callService.mock.calls.filter((c) => c[1] === "media_next_track"),
+  ).toHaveLength(2);
+  expect(callService).toHaveBeenCalledWith("media_player", "media_seek", {
+    entity_id: id,
+    seek_position: 30,
+  });
+  resolveFirst();
+  await vi.advanceTimersByTimeAsync(0);
+});
+
+it("resets palette to neutral on setConfig and changeRoom", async () => {
+  vi.stubGlobal(
+    "Image",
+    class {
+      async decode() {}
+    },
+  );
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    drawImage: vi.fn(),
+    getImageData: () => ({ data: new Uint8ClampedArray([255, 0, 0, 255]) }),
+  } as unknown as CanvasRenderingContext2D);
+  const kitchen = "media_player.kitchen";
+  hass.states[kitchen] = {
+    state: "idle",
+    attributes: { volume_level: 0.3 },
+  };
+  hass.states[id]!.attributes.entity_picture =
+    "/api/media_player_proxy/media_player.den?token=red";
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(1);
+  expect(card.style.getPropertyValue("--accent-primary")).toBe(
+    "hsl(0 88% 52%)",
+  );
+
+  // changeRoom resets palette immediately
+  root.querySelector<HTMLButtonElement>(".output")!.click();
+  await card.updateComplete;
+  const kitchenBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".room button"),
+  ).find((b) => b.textContent?.includes("Kitchen"))!;
+  kitchenBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.style.getPropertyValue("--accent-primary")).toBe(neutral.primary);
+
+  // Re-extract on Den, then setConfig resets palette immediately
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  card.hass = { ...hass };
+  await vi.advanceTimersByTimeAsync(1);
+  expect(card.style.getPropertyValue("--accent-primary")).toBe(
+    "hsl(0 88% 52%)",
+  );
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  expect(card.style.getPropertyValue("--accent-primary")).toBe(neutral.primary);
+});
+
+it("holds group volume until HA confirms or 1500ms fallback expires", async () => {
+  const input = root.querySelector<HTMLInputElement>(
+    '[aria-label="Group volume"]',
+  )!;
+  input.value = "70";
+  input.dispatchEvent(new Event("input"));
+  await vi.advanceTimersByTimeAsync(120);
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("media_player", "volume_set", {
+    entity_id: id,
+    volume_level: 0.7,
+  });
+  // Still held at 70 while HA reports stale 0.25
+  expect(input.value).toBe("70");
+  await vi.advanceTimersByTimeAsync(1499);
+  await card.updateComplete;
+  expect(input.value).toBe("70");
+  // Expires at 1500ms
+  await vi.advanceTimersByTimeAsync(1);
+  await card.updateComplete;
+  expect(input.value).toBe("25");
+
+  // Early release when HA confirms within tolerance
+  input.value = "80";
+  input.dispatchEvent(new Event("input"));
+  await vi.advanceTimersByTimeAsync(120);
+  await card.updateComplete;
+  expect(input.value).toBe("80");
+  hass.states[id]!.attributes.volume_level = 0.81;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(input.value).toBe("81");
+});
+
+it("preserves seek drag position across 1s ticks and commits on change", async () => {
+  hass.states[id]!.attributes.media_duration = 180;
+  hass.states[id]!.attributes.media_position = 10;
+  hass.states[id]!.attributes.media_position_updated_at =
+    new Date().toISOString();
+  card.hass = { ...hass };
+  await card.updateComplete;
+
+  const seekInput = root.querySelector<HTMLInputElement>('[aria-label="Seek"]')!;
+  seekInput.value = "42";
+  seekInput.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:42");
+
+  // 1s tick must not clobber active drag
+  await vi.advanceTimersByTimeAsync(2000);
+  await card.updateComplete;
+  expect(seekInput.value).toBe("42");
+  expect(root.querySelector(".progress span")!.textContent).toBe("0:42");
+
+  seekInput.dispatchEvent(new Event("change"));
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("media_player", "media_seek", {
+    entity_id: id,
+    seek_position: 42,
+  });
+});
+
+it("keeps dialog open when dragging from inside to backdrop and closes on backdrop click", async () => {
+  root.querySelector<HTMLButtonElement>(".output")!.click();
+  await card.updateComplete;
+  const dialog = root.querySelector("dialog")!;
+  const slider = root.querySelector<HTMLInputElement>(
+    '[aria-label="Den volume"]',
+  )!;
+  expect(dialog).toBeTruthy();
+
+  // Pointerdown inside dialog, click released on backdrop -> stays open
+  slider.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await card.updateComplete;
+  expect(root.querySelector("dialog")).toBeTruthy();
+
+  // Pointerdown on backdrop + click on backdrop -> closes
+  dialog.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  dialog.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await card.updateComplete;
+  expect(root.querySelector("dialog")).toBeNull();
+});
+
+it("toggles group mute and per-room mute", async () => {
+  button("Mute").click();
+  expect(callService).toHaveBeenCalledWith("media_player", "volume_mute", {
+    entity_id: [id],
+    is_volume_muted: true,
+  });
+
+  hass.states[id]!.attributes.is_volume_muted = true;
+  card.hass = { ...hass };
+  await card.updateComplete;
+  button("Unmute").click();
+  expect(callService).toHaveBeenCalledWith("media_player", "volume_mute", {
+    entity_id: [id],
+    is_volume_muted: false,
+  });
+
+  root.querySelector<HTMLButtonElement>(".output")!.click();
+  await card.updateComplete;
+  button("Den unmute").click();
+  expect(callService).toHaveBeenCalledWith("media_player", "volume_mute", {
+    entity_id: id,
+    is_volume_muted: false,
+  });
+});
+
+it("groups all and unjoins all speakers from the speakers overlay", async () => {
+  const kitchen = "media_player.kitchen";
+  hass.states[kitchen] = {
+    state: "idle",
+    attributes: { volume_level: 0.3 },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+
+  root.querySelector<HTMLButtonElement>(".output")!.click();
+  await card.updateComplete;
+  const groupAllBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".group-actions button"),
+  ).find((b) => b.textContent?.trim() === "Group all")!;
+  groupAllBtn.click();
+  expect(callService).toHaveBeenCalledWith("media_player", "join", {
+    entity_id: id,
+    group_members: [kitchen],
+  });
+
+  hass.states[id]!.attributes.group_members = [id, kitchen];
+  card.hass = { ...hass };
+  await card.updateComplete;
+  const unjoinAllBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".group-actions button"),
+  ).find((b) => b.textContent?.trim() === "Unjoin all")!;
+  unjoinAllBtn.click();
+  expect(callService).toHaveBeenCalledWith("media_player", "unjoin", {
+    entity_id: kitchen,
+  });
+});
+
+it("lazy-loads favorites and recent tracks into the search shelf once per session", async () => {
+  callWS.mockImplementation((msg: { service?: string }) => {
+    if (msg.service === "get_playlist_favorites") {
+      return Promise.resolve({
+        response: {
+          result: {
+            items: [
+              {
+                uri: "spotify:playlist:fav1",
+                name: "Morning Mix",
+                owner: { display_name: "Me" },
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (msg.service === "get_player_recent_tracks") {
+      return Promise.resolve({
+        response: {
+          result: {
+            items: [
+              {
+                track: {
+                  uri: "spotify:track:rec1",
+                  name: "Recent Track",
+                  artists: [{ name: "Artist" }],
+                },
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (msg.service === "spotify_play_on_sonos") {
+      return Promise.resolve({
+        response: { mode: "spotify_connect" },
+      });
+    }
+    return Promise.resolve({ response: { result: { items: [] } } });
+  });
+
+  button("Search Spotify").click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.textContent).toContain("Morning Mix");
+  expect(root.textContent).toContain("Recent Track");
+
+  const favBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>("button"),
+  ).find((b) => b.textContent?.includes("Morning Mix"))!;
+  favBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callWS).toHaveBeenCalledWith(
+    expect.objectContaining({
+      domain: "script",
+      service: "spotify_play_on_sonos",
+      service_data: expect.objectContaining({
+        uri: "spotify:playlist:fav1",
+        sonos_entity_id: id,
+      }),
+    }),
+  );
+
+  // Reopening Search does not re-fetch favorites/recent
+  const fetchCount = callWS.mock.calls.filter(
+    (c) =>
+      c[0]?.service === "get_playlist_favorites" ||
+      c[0]?.service === "get_player_recent_tracks",
+  ).length;
+  button("Search Spotify").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    callWS.mock.calls.filter(
+      (c) =>
+        c[0]?.service === "get_playlist_favorites" ||
+        c[0]?.service === "get_player_recent_tracks",
+    ).length,
+  ).toBe(fetchCount);
+});
+
+it("keeps kiosk mode usable when fullscreen is denied", async () => {
+  card.requestFullscreen = vi.fn().mockRejectedValue(new Error("Denied"));
+  button("Fullscreen").click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(card.hasAttribute("kiosk")).toBe(true);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await card.updateComplete;
+  expect(card.hasAttribute("kiosk")).toBe(false);
+});
+
+it("stops a pending volume hold even when the HA call stalls", async () => {
+  callService.mockReturnValueOnce(new Promise(() => {}));
+  button("Volume up").click();
+  await vi.advanceTimersByTimeAsync(120);
+  const slider = root.querySelector<HTMLInputElement>('[aria-label="Group volume"]')!;
+  expect(slider.value).toBe("30");
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(slider.value).toBe("25");
+});
+
+it("accepts different queue additions while the first one is pending", async () => {
+  callWS.mockImplementation(async ({ service }) => ({
+    response: { result: { items: service === "search_tracks"
+      ? ["one", "two"].map((name) => ({ name, uri: "spotify:track:" + name }))
+      : [] } },
+  }));
+  button("Search Spotify").click();
+  await card.updateComplete;
+  const input = root.querySelector<HTMLInputElement>('input[type="search"]')!;
+  input.value = "song";
+  input.dispatchEvent(new Event("input"));
+  await vi.advanceTimersByTimeAsync(350);
+  callService.mockReturnValueOnce(new Promise(() => {}));
+  const add = root.querySelectorAll<HTMLButtonElement>('[aria-label="Add to queue"]');
+  add[0].click();
+  add[1].click();
+  expect(callService.mock.calls.map(([, , data]) => data.uris)).toEqual([
+    "spotify:track:one", "spotify:track:two",
+  ]);
+});
+
+it("toggles kiosk fullscreen mode", async () => {
+  const reqFs = vi.fn().mockResolvedValue(undefined);
+  card.requestFullscreen = reqFs;
+  button("Fullscreen").click();
+  await card.updateComplete;
+  expect(card.hasAttribute("kiosk")).toBe(true);
+  expect(root.querySelector("ha-card")!.classList.contains("kiosk")).toBe(true);
+  expect(reqFs).toHaveBeenCalledTimes(1);
+
+  button("Exit fullscreen").click();
+  await card.updateComplete;
+  expect(card.hasAttribute("kiosk")).toBe(false);
+  expect(root.querySelector("ha-card")!.classList.contains("kiosk")).toBe(
+    false,
+  );
+});
+
+it("sets and clears the Sonos sleep timer", async () => {
+  button("Sleep timer").click();
+  await card.updateComplete;
+  const fifteenBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".sleep-grid button"),
+  ).find((b) => b.textContent?.trim() === "15 min")!;
+  fifteenBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("sonos", "set_sleep_timer", {
+    entity_id: id,
+    sleep_time: 900,
+  });
+  expect(button("Sleep timer").getAttribute("aria-pressed")).toBe("true");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(root.querySelector("footer")!.textContent).toContain("Sleep 14:59");
+
+  button("Sleep timer").click();
+  await card.updateComplete;
+  const cancelBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".sleep-grid button"),
+  ).find((b) => b.textContent?.trim() === "Cancel timer")!;
+  cancelBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("sonos", "clear_sleep_timer", {
+    entity_id: id,
+  });
+  expect(button("Sleep timer").getAttribute("aria-pressed")).toBe("false");
+});
+
+it("debounces homeassistant.update_entity when SpotifyPlus metadata lags", async () => {
+  hass.states[id]!.attributes.media_title = "New Track";
+  hass.states["media_player.sp"]!.attributes.media_title = "Old Track";
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(callService).toHaveBeenCalledWith("homeassistant", "update_entity", {
+    entity_id: "media_player.sp",
+  });
+  const count = callService.mock.calls.filter(
+    (c) => c[0] === "homeassistant" && c[1] === "update_entity",
+  ).length;
+  expect(count).toBe(1);
+
+  // Re-rendering within 5s cooldown for the same title does not re-trigger
+  await vi.advanceTimersByTimeAsync(2000);
+  card.hass = { ...hass };
+  await card.updateComplete;
+  expect(
+    callService.mock.calls.filter(
+      (c) => c[0] === "homeassistant" && c[1] === "update_entity",
+    ),
+  ).toHaveLength(1);
 });

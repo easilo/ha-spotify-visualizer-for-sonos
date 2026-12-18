@@ -58,13 +58,59 @@ export class SpotifyService {
     return record(envelope.result ?? envelope);
   }
   async search(type: Category, criteria: string) {
+    const query = criteria.trim();
+    if (!query) return [];
     const result = await this.request("spotifyplus", `search_${type}`, {
       entity_id: this.config.spotifyplus_entity,
-      criteria,
+      criteria: query,
       limit: 10,
       limit_total: 10,
     });
     return items(result.items ?? record(result[type]).items).slice(0, 10);
+  }
+  async favorites(limit = 10): Promise<Item[]> {
+    try {
+      const result = await this.request(
+        "spotifyplus",
+        "get_playlist_favorites",
+        {
+          entity_id: this.config.spotifyplus_entity,
+          limit,
+        },
+      );
+      if (!Array.isArray(result.items)) return [];
+      return result.items
+        .map(item)
+        .filter((v): v is Item => !!v)
+        .slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+  async recent(limit = 10): Promise<Item[]> {
+    try {
+      const result = await this.request(
+        "spotifyplus",
+        "get_player_recent_tracks",
+        {
+          entity_id: this.config.spotifyplus_entity,
+          limit,
+        },
+      );
+      if (!Array.isArray(result.items)) return [];
+      const seen = new Set<string>();
+      const list: Item[] = [];
+      for (const entry of result.items) {
+        const parsed = item(record(entry).track ?? entry);
+        if (!parsed || seen.has(parsed.uri)) continue;
+        seen.add(parsed.uri);
+        list.push(parsed);
+        if (list.length >= limit) break;
+      }
+      return list;
+    } catch {
+      return [];
+    }
   }
   async queue(): Promise<Queue> {
     const result = await this.request("spotifyplus", "get_player_queue_info", {
@@ -85,7 +131,9 @@ export class SpotifyService {
       {
         spotifyplus_entity: this.config.spotifyplus_entity,
         target_sonos_name: room.spotify_name,
-        bounce_device_name: this.config.bounce_device_name || "HA Bounce",
+        sonos_entity_id: room.entity_id,
+        bounce_device_name:
+          this.config.bounce_device_name?.trim() || "HA Bounce",
         uri,
       },
     );

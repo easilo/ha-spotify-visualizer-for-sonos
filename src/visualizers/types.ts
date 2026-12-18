@@ -16,6 +16,7 @@ export interface VisualizerFrame {
   beat: number; // 0..1 decaying beat impulse
   bands: Float32Array; // 64 normalized synthetic frequency bins (0..1)
   palette: VisualizerPalette;
+  preview?: boolean;
 }
 
 export interface VisualizerPlugin {

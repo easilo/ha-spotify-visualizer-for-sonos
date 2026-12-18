@@ -25,10 +25,13 @@ export function presetId(hass: Hass, helper?: string) {
   );
 }
 export async function selectPreset(hass: Hass, id: string, helper?: string) {
-  if (helper)
-    await hass.callService("input_select", "select_option", {
-      entity_id: helper,
-      option: id,
-    });
-  save("preset", id);
+  try {
+    if (helper)
+      await hass.callService("input_select", "select_option", {
+        entity_id: helper,
+        option: id,
+      });
+  } finally {
+    save("preset", id);
+  }
 }

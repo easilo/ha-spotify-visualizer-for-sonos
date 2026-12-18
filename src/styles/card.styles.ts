@@ -5,6 +5,15 @@ export const styles = css`
     container-type: inline-size;
     color-scheme: dark;
   }
+  :host([kiosk]) {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: #0d0d16;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+  }
   * {
     box-sizing: border-box;
   }
@@ -48,6 +57,51 @@ export const styles = css`
     padding: clamp(16px, 3cqw, 36px);
     overflow: hidden;
   }
+  :host(:fullscreen) ha-card,
+  ha-card.kiosk {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    border-radius: 0;
+    border: none;
+    padding: clamp(16px, 3vw, 36px);
+    overflow: auto;
+  }
+  :host(:fullscreen) ha-card .main,
+  ha-card.kiosk .main {
+    flex: 1;
+    margin: clamp(10px, 2dvh, 26px) 0;
+  }
+  :host(:fullscreen) ha-card .visual,
+  ha-card.kiosk .visual {
+    grid-template-rows: auto minmax(min(25dvh, 220px), 1fr) auto;
+  }
+  @container (width >= 760px) {
+    ha-card.kiosk .metadata {
+      align-self: center;
+    }
+    ha-card.kiosk .cover {
+      width: min(100%, max(180px, 100dvh - 420px));
+    }
+    ha-card.kiosk .idle {
+      aspect-ratio: auto;
+    }
+  }
+  @media (height < 700px) {
+    ha-card.kiosk {
+      padding: 12px 18px;
+    }
+    ha-card.kiosk .controls {
+      margin: 6px 0;
+    }
+    ha-card.kiosk footer {
+      margin-top: 6px;
+      padding-top: 6px;
+    }
+    ha-card.kiosk .visual {
+      grid-template-rows: auto minmax(90px, 1fr) auto;
+    }
+  }
   h2,
   h3,
   h4,
@@ -58,6 +112,10 @@ export const styles = css`
     font-size: clamp(18px, 3cqw, 28px);
     letter-spacing: -0.04em;
     margin-right: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   h3 {
     font-size: clamp(19px, 3.1cqw, 36px);
@@ -105,12 +163,16 @@ export const styles = css`
     padding: 10px;
     font: inherit;
   }
+  header > button {
+    flex: none;
+    min-width: 42px;
+  }
   .badge {
-    padding: 8px 15px;
+    padding: 8px 14px;
     font-size: 12px;
     letter-spacing: 0.04em;
     text-transform: none;
-    max-width: 32%;
+    max-width: 28%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -172,7 +234,7 @@ export const styles = css`
     height: 28%;
     color: var(--accent-primary);
   }
-  .idle img,
+  .idle > img,
   .cover img {
     position: absolute;
     inset: 0;
@@ -181,8 +243,68 @@ export const styles = css`
     object-fit: cover;
     z-index: -1;
   }
-  .idle img {
+  .idle > img {
     opacity: 0.4;
+  }
+  .idle {
+    padding: 16px;
+    min-width: 0;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: center;
+    gap: 12px;
+  }
+  .shelf {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 10px;
+    width: 100%;
+    margin-top: 12px;
+  }
+  .idle .shelf {
+    margin-top: 4px;
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: clamp(92px, 35%, 140px);
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    padding: 2px;
+  }
+  .idle .shelf button {
+    scroll-snap-align: start;
+  }
+  .shelf > button {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 8px;
+    border-radius: 14px;
+    text-align: left;
+    min-width: 0;
+    min-height: 44px;
+  }
+  .shelf > button > img {
+    position: static;
+    width: 100%;
+    aspect-ratio: 1;
+    height: auto;
+    border-radius: 10px;
+    object-fit: cover;
+    opacity: 1;
+    z-index: auto;
+  }
+  .idle .shelf > button > img {
+    max-height: 13dvh;
+  }
+  .shelf > button > span {
+    font-size: 12px;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
   }
   .metadata > div:last-child {
     margin-top: 16px;
@@ -216,6 +338,7 @@ export const styles = css`
     position: relative;
     margin: 8px 18px;
     mix-blend-mode: screen;
+    contain: layout paint;
   }
   .screen sonos-visualizer-canvas {
     position: absolute;
@@ -257,7 +380,7 @@ export const styles = css`
     cursor: pointer;
     min-width: 0;
     width: 100%;
-    height: 22px;
+    height: 36px;
     margin: 0;
   }
   .controls {
@@ -299,24 +422,38 @@ export const styles = css`
   .volume {
     grid-column: 3;
     justify-self: end;
-    width: min(100%, 260px);
+    width: min(100%, 300px);
     gap: 6px;
   }
-  .volume > svg {
-    width: 18px;
-    height: 18px;
-    color: #b9b7c9;
-  }
   .vol-step {
-    min-height: 32px;
-    width: 32px;
-    height: 32px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
     padding: 0;
     flex: none;
   }
   .vol-step svg {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
+  }
+  .mute-btn {
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    flex: none;
+    background: none;
+    border-color: transparent;
+    color: #b9b7c9;
+  }
+  .mute-btn:hover:enabled {
+    background: #ffffff14;
+    border-color: #ffffff21;
+  }
+  .mute-btn[aria-pressed="true"] {
+    color: var(--accent-secondary);
+    border-color: var(--accent-primary);
+    background: linear-gradient(160deg, #ffffff13, #ffffff06);
   }
   .room-volume {
     width: 100%;
@@ -331,6 +468,16 @@ export const styles = css`
   }
   footer span {
     color: var(--accent-secondary);
+  }
+  .feedback {
+    display: grid;
+    gap: 4px;
+  }
+  .feedback:empty,
+  [role="alert"]:empty,
+  [role="status"]:empty {
+    display: none;
+    margin: 0;
   }
   .amber,
   [role="alert"] {
@@ -403,6 +550,51 @@ export const styles = css`
   .room > button:first-child {
     margin-right: auto;
   }
+  .group-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .group-actions button {
+    flex: 1 1 0;
+    min-height: 44px;
+    font-size: 13px;
+    padding: 8px 14px;
+  }
+  .confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    border-radius: 14px;
+    background: #ffffff0e;
+    border: 1px solid var(--accent-border, #ffffff24);
+  }
+  .confirm p {
+    flex: 1 1 180px;
+    font-size: 13px;
+    color: #fbfafe;
+  }
+  .confirm button {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+  .sleep-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .sleep-grid button {
+    min-height: 48px;
+    border-radius: 14px;
+    font-size: 14px;
+    padding: 12px 14px;
+  }
   .previews {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -435,7 +627,8 @@ export const styles = css`
     }
     .idle {
       width: 100%;
-      height: 148px;
+      min-height: 148px;
+      height: auto;
       aspect-ratio: auto;
     }
     .visual {
@@ -454,7 +647,12 @@ export const styles = css`
       padding: 12px 15px;
     }
     header {
-      gap: 5px;
+      gap: 6px;
+    }
+    .badge {
+      max-width: 24%;
+      padding: 6px 10px;
+      font-size: 11px;
     }
     footer small {
       display: none;
@@ -464,20 +662,51 @@ export const styles = css`
       height: 52px;
     }
   }
+  @container (width < 560px) {
+    header {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .badge {
+      max-width: 40%;
+    }
+  }
   @container (width < 400px) {
     header {
       flex-wrap: wrap;
     }
     .badge {
       font-size: 10px;
-      padding: 7px;
-      max-width: 30%;
+      padding: 6px 8px;
+      max-width: 42%;
+    }
+    .shelf {
+      grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
     }
     nav button {
       padding: 6px;
     }
     .edge {
       letter-spacing: 0.07em;
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    ha-card,
+    dialog {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: #12121d;
+    }
+    dialog::backdrop {
+      backdrop-filter: none;
+      background: #06050be6;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    ha-card,
+    dialog,
+    button {
+      transition: none;
     }
   }
 `;

@@ -1,6 +1,7 @@
 import { html, nothing } from "lit";
 import { categories, type Item, type Category } from "../../types";
 import { mdiCheck, mdiPlaylistPlus, mdiPlay } from "@mdi/js";
+import { quickPlayShelf } from "../idle-view";
 import { icon } from "../icons";
 
 export function itemLabel(item: Item) {
@@ -20,6 +21,7 @@ export function searchOverlay(
   search: (query: string, type: Category) => void,
   play: (uri: string) => void,
   add: (uri: string) => void,
+  quickPlay: Item[] = [],
 ) {
   return html` <input
       type="search"
@@ -32,6 +34,7 @@ export function searchOverlay(
     <div class="filters">
       ${categories.map((type) => html`<button aria-pressed=${type === category} @click=${() => search(query, type)}>${type}</button>`)}
     </div>
+    ${!query.trim() ? quickPlayShelf(quickPlay, play) : nothing}
     ${loading ? html`<p>Searching…</p>` : !results.length && query.trim() ? html`<p>No results</p>` : nothing}
     ${results.map(
       (item) =>

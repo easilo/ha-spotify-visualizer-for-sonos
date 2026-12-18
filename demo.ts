@@ -71,6 +71,7 @@ function show(mode = "Spotify") {
     state: mode === "Spotify" ? "playing" : "idle",
     attributes: {
       source: config.speakers.find((s) => s.entity_id === active)!.spotify_name,
+      media_title: song.name,
     },
   };
   sync();
@@ -82,6 +83,8 @@ function members(ids: string[]) {
   for (const id of ids) states[id]!.attributes.group_members = ids;
 }
 function play(uri: unknown) {
+  if (uri === "spotify:playlist:night-drive") uri = catalog[0].uri;
+  if (uri === "spotify:playlist:sunroom-chill") uri = catalog[3].uri;
   index = Math.max(
     0,
     catalog.findIndex((s) => s.uri === uri),
@@ -91,6 +94,8 @@ function play(uri: unknown) {
 const hass: Hass = {
   states,
   async callService(domain, action, data) {
+    // Sonos accepts timer commands without publishing a countdown attribute.
+    if (["input_select", "homeassistant", "sonos"].includes(domain)) return;
     if (domain === "spotifyplus") {
       if (action === "add_player_queue_items")
         queue.push(catalog.find((s) => s.uri === data.uris)!);
@@ -102,8 +107,21 @@ const hass: Hass = {
       }
       return;
     }
-    const id = String(data.entity_id);
-    const entity = states[id]!;
+    const ids = Array.isArray(data.entity_id)
+      ? data.entity_id.map(String)
+      : [String(data.entity_id)];
+    if (action === "volume_mute") {
+      for (const targetId of ids) {
+        const target = states[targetId];
+        if (target)
+          target.attributes.is_volume_muted = Boolean(data.is_volume_muted);
+      }
+      sync();
+      return;
+    }
+    const id = ids[0];
+    const entity = states[id];
+    if (!entity) return;
     const attrs = entity.attributes;
     switch (action) {
       case "media_play_pause":
@@ -113,9 +131,12 @@ const hass: Hass = {
         entity.state = entity.state === "playing" ? "paused" : "playing";
         attrs.media_position_updated_at = new Date().toISOString();
         break;
-      case "media_next_track":
-        play(queue.shift()?.uri);
+      case "media_next_track": {
+        if (!queue.length)
+          queue = [...catalog.slice(index + 1), ...catalog.slice(0, index)];
+        play(queue.shift()?.uri ?? catalog[(index + 1) % catalog.length].uri);
         break;
+      }
       case "media_previous_track":
         play(catalog[(index + catalog.length - 1) % catalog.length].uri);
         break;
@@ -133,10 +154,15 @@ const hass: Hass = {
         attrs.repeat = String(data.repeat);
         break;
       case "join":
-        members([...attrs.group_members!, ...(data.group_members as string[])]);
+        members([
+          ...new Set([
+            ...(attrs.group_members ?? [id]),
+            ...(data.group_members as string[]),
+          ]),
+        ]);
         break;
       case "unjoin":
-        members(attrs.group_members!.filter((m) => m !== id));
+        members((attrs.group_members ?? []).filter((m) => m !== id));
         members([id]);
         break;
     }
@@ -154,13 +180,32 @@ const hass: Hass = {
     const result =
       service === "get_player_queue_info"
         ? { currently_playing: catalog[index], queue }
-        : {
-            items: catalog.filter((s) =>
-              s.name
-                .toLowerCase()
-                .includes(String(data.criteria).toLowerCase()),
-            ),
-          };
+        : service === "get_playlist_favorites"
+          ? {
+              items: [
+                {
+                  name: "Night Drive Mix",
+                  uri: "spotify:playlist:night-drive",
+                  image_url: catalog[0].image_url,
+                },
+                {
+                  name: "Sunroom Chill",
+                  uri: "spotify:playlist:sunroom-chill",
+                  image_url: catalog[3].image_url,
+                },
+              ],
+            }
+          : service === "get_player_recent_tracks"
+            ? {
+                items: catalog.slice(0, 4).map((track) => ({ track })),
+              }
+            : {
+                items: catalog.filter((s) =>
+                  s.name
+                    .toLowerCase()
+                    .includes(String(data.criteria).toLowerCase()),
+                ),
+              };
     return { response: { result } };
   },
 };

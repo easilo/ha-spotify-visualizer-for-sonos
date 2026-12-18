@@ -5,10 +5,19 @@ export interface AudioSynthOptions {
   features?: TrackAudioFeatures | null;
   muted?: boolean;
   position?: number;
+  preview?: boolean;
 }
+
+const IDLE_FLOOR = 0.08;
+const SILENT_FLOOR = 0.005;
+const SETTLE_EPSILON = 0.002;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function isSilentTrack(features: TrackAudioFeatures | null): boolean {
+  return features != null && features.energy < 0.03 && features.loudness < -35;
 }
 
 export class AudioSynth {
@@ -28,6 +37,23 @@ export class AudioSynth {
     this.phase = (hash % 628) / 100;
   }
 
+  isSettled(
+    isPlaying: boolean,
+    muted = false,
+    volume = 1,
+    features: TrackAudioFeatures | null = null,
+  ): boolean {
+    const vol = Number.isFinite(volume) ? clamp(volume, 0, 1) : 0;
+    const silent =
+      isPlaying && (muted || vol <= 0 || isSilentTrack(features));
+    if (isPlaying && !silent) return false;
+    const rest = isPlaying ? SILENT_FLOOR : IDLE_FLOOR;
+    for (let i = 0; i < 64; i++) {
+      if (Math.abs(this.bands[i] - rest) > SETTLE_EPSILON) return false;
+    }
+    return true;
+  }
+
   next(
     delta: number,
     isPlaying: boolean,
@@ -35,14 +61,14 @@ export class AudioSynth {
     palette: VisualizerPalette,
     options?: AudioSynthOptions,
   ): VisualizerFrame {
-    const dt = Math.min(0.05, Math.max(0, delta));
+    const dt = Number.isFinite(delta) ? clamp(delta, 0, 0.05) : 0;
+    const vol = Number.isFinite(volume) ? clamp(volume, 0, 1) : 0;
     const t = (this.time += dt);
 
     const features = options?.features ?? null;
     const muted = options?.muted ?? false;
-    const silentTrack =
-      features != null && features.energy < 0.03 && features.loudness < -35;
-    const silent = isPlaying && (muted || volume <= 0 || silentTrack);
+    const silent =
+      isPlaying && (muted || vol <= 0 || isSilentTrack(features));
 
     const bpm = features ? clamp(features.tempo, 55, 200) : this.baseBpm;
 
@@ -58,8 +84,11 @@ export class AudioSynth {
           this.lastPosition = options.position;
         } else if (options.position !== this.lastPosition) {
           this.lastPosition = options.position;
-          if (Math.abs(options.position - this.beatTime) > 1.5) {
+          const drift = options.position - this.beatTime;
+          if (Math.abs(drift) > 1.5) {
             this.beatTime = options.position;
+          } else {
+            this.beatTime += drift * 0.2;
           }
         }
       }
@@ -83,8 +112,7 @@ export class AudioSynth {
       speechiness = clamp(features.speechiness, 0, 1);
       const loudNorm = clamp((features.loudness + 32) / 32, 0, 1);
       const intensity = 0.55 * energy + 0.45 * loudNorm;
-      envelope =
-        (0.22 + 0.78 * intensity) * (0.8 + 0.2 * clamp(volume, 0, 1));
+      envelope = (0.22 + 0.78 * intensity) * (0.8 + 0.2 * vol);
       electronic = (1 - acousticness) * energy;
       kickGain = 0.25 + 0.55 * danceability * (0.4 + 0.6 * energy);
     }
@@ -94,9 +122,9 @@ export class AudioSynth {
       const x = i / 63;
       let target: number;
       if (!isPlaying) {
-        target = 0.08 + 0.018 * Math.sin(2 * t + x * 9);
+        target = IDLE_FLOOR;
       } else if (silent) {
-        target = 0.005;
+        target = SILENT_FLOOR;
       } else {
         const waves =
           0.46 +
@@ -104,12 +132,10 @@ export class AudioSynth {
           0.16 * Math.sin(x * 31 - t * 4) +
           0.12 * Math.sin(x * 69 + t * 6 + this.phase);
         if (features == null) {
-          target = Math.min(
+          target = clamp(
+            (waves + 0.5 * beat * (1 - x) ** 4) * (0.8 + 0.2 * vol),
+            0.02,
             1,
-            Math.max(
-              0.02,
-              (waves + 0.5 * beat * (1 - x) ** 4) * (0.8 + 0.2 * volume),
-            ),
           );
         } else {
           const kick = kickGain * beat * (1 - x) ** 4;
@@ -139,6 +165,7 @@ export class AudioSynth {
       beat,
       bands: this.bands,
       palette,
+      preview: options?.preview,
     };
   }
 }

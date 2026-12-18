@@ -15,6 +15,8 @@ export interface CardConfig {
   speakers: Speaker[];
 }
 export function validateConfig(config: CardConfig) {
+  if (!config || typeof config !== "object")
+    throw Error("Invalid card configuration.");
   const player = /^media_player\.[a-z0-9_]+$/;
   if (!player.test(config.spotifyplus_entity))
     throw Error("Set spotifyplus_entity to a media player.");
@@ -29,7 +31,10 @@ export function validateConfig(config: CardConfig) {
         !s.label?.trim(),
     ) ||
     new Set(config.speakers.map((s) => s.entity_id)).size !==
-      config.speakers.length
+      config.speakers.length ||
+    new Set(
+      config.speakers.map((s) => s.spotify_name.trim().toLowerCase()),
+    ).size !== config.speakers.length
   )
     throw Error(
       "Each speaker needs a unique media player entity_id, spotify_name and label.",
@@ -42,6 +47,12 @@ export function validateConfig(config: CardConfig) {
     )
   )
     throw Error("Invalid bounce_script.");
+  if (
+    config.bounce_device_name !== undefined &&
+    (typeof config.bounce_device_name !== "string" ||
+      !config.bounce_device_name.trim())
+  )
+    throw Error("Invalid bounce_device_name.");
   if (
     config.visualizer_select_entity &&
     !/^input_select\.[a-z0-9_]+$/.test(config.visualizer_select_entity)

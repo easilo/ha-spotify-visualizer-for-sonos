@@ -14,27 +14,47 @@ import {
   mdiRepeat,
   mdiRepeatOnce,
   mdiVolumeHigh,
+  mdiVolumeOff,
+  mdiFullscreen,
+  mdiFullscreenExit,
+  mdiTimerOutline,
   mdiMinus,
   mdiPlus,
 } from "@mdi/js";
+import type { Item } from "../types";
 import type { Playback } from "../state/hybrid-store";
 import type { TrackAudioFeatures } from "../state/audio-features";
+import { isCrossOrigin } from "../state/color-extractor";
 import type { VisualizerPalette } from "../visualizers/types";
 import { idleView } from "./idle-view";
 import { icon } from "./icons";
 
-export type Panel = "search" | "queue" | "speakers" | "visualizers";
-interface Actions {
+export type Panel = "search" | "queue" | "speakers" | "visualizers" | "sleep";
+export interface Actions {
   open: (panel: Panel) => void;
   command: (service: string, data?: Record<string, unknown>) => void;
   seek: (position: number, commit: boolean) => void;
   volume: (value: number) => void;
   stepVolume: (delta: number) => void;
+  mute: () => void;
+  toggleKiosk: () => void;
+  play: (uri: string) => void;
   artLoaded?: (image: HTMLImageElement) => void;
 }
+export interface NowPlayingOptions {
+  suspended?: boolean;
+  kiosk?: boolean;
+  sleepSeconds?: number;
+  quickPlay?: Item[];
+}
 const VOLUME_STEP = 0.05;
-const clock = (seconds: number) =>
-  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+const clock = (seconds: number) => {
+  const s = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+};
 
 export function nowPlayingView(
   p: Playback,
@@ -45,7 +65,14 @@ export function nowPlayingView(
   seek?: number,
   volume?: number,
   features: TrackAudioFeatures | null = null,
+  options: NowPlayingOptions = {},
 ) {
+  const {
+    suspended = false,
+    kiosk = false,
+    sleepSeconds = 0,
+    quickPlay = [],
+  } = options;
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
   const other = p.mode === "sonos_other";
@@ -78,6 +105,20 @@ export function nowPlayingView(
       >
         ${icon(mdiPlaylistMusic)}
       </button>
+      <button
+        aria-label="Sleep timer"
+        aria-pressed=${sleepSeconds > 0}
+        @click=${() => a.open("sleep")}
+      >
+        ${icon(mdiTimerOutline)}
+      </button>
+      <button
+        aria-label=${kiosk ? "Exit fullscreen" : "Fullscreen"}
+        aria-pressed=${kiosk}
+        @click=${() => a.toggleKiosk()}
+      >
+        ${icon(kiosk ? mdiFullscreenExit : mdiFullscreen)}
+      </button>
       <span class="badge"
         >${other ? `Sonos · ${p.source}` : idle ? "Sonos" : "Spotify"}</span
       >
@@ -85,12 +126,13 @@ export function nowPlayingView(
     <div class="main">
       ${
         idle
-          ? idleView(art, () => a.open("search"), p.unavailable)
+          ? idleView(art, () => a.open("search"), p.unavailable, quickPlay, a.play)
           : html` <section class="metadata">
               <div class="cover">
                 ${
                   art
                     ? html`<img
+                        crossorigin=${isCrossOrigin(art) ? "anonymous" : nothing}
                         src=${art}
                         alt=""
                         @load=${(e: Event) => a.artLoaded?.(e.currentTarget as HTMLImageElement)}
@@ -119,13 +161,14 @@ export function nowPlayingView(
             .position=${position}
             .features=${features}
             .preset=${preset}
+            .suspended=${suspended}
           ></sonos-visualizer-canvas>
         </div>
         <button class="output" @click=${() => a.open("speakers")}>
           ${icon(mdiSpeakerMultiple)}
           <div>
             ${idle ? "Selected" : "Playing on"} ${p.label}<small
-              >${count > 1 ? `Grouped · ${count} rooms` : "Stereo output"}</small
+              >${count > 1 ? `Grouped · ${count} rooms` : "Sonos output"}</small
             >
           </div>
         </button>
@@ -138,6 +181,7 @@ export function nowPlayingView(
               <span>${clock(position)}</span>
               <input
                 aria-label="Seek"
+                aria-valuetext="${clock(position)} of ${clock(p.duration)}"
                 type="range"
                 min="0"
                 max=${p.duration}
@@ -178,7 +222,7 @@ export function nowPlayingView(
                   ${icon(mdiSkipNext)}
                 </button>
                 <button
-                  aria-label="Repeat"
+                  aria-label=${`Repeat: ${p.repeat}`}
                   aria-pressed=${p.repeat !== "off"}
                   ?disabled=${other}
                   @click=${() => a.command("repeat_set", { repeat })}
@@ -187,7 +231,15 @@ export function nowPlayingView(
                 </button>
               </nav>
               <div class="volume">
-                ${icon(mdiVolumeHigh)}
+                <button
+                  class="mute-btn"
+                  aria-label=${muted ? "Unmute" : "Mute"}
+                  aria-pressed=${muted}
+                  ?disabled=${volumeDisabled}
+                  @click=${() => a.mute()}
+                >
+                  ${icon(muted ? mdiVolumeOff : mdiVolumeHigh)}
+                </button>
                 <button
                   class="vol-step"
                   aria-label="Volume down"
@@ -198,6 +250,7 @@ export function nowPlayingView(
                 </button>
                 <input
                   aria-label="Group volume"
+                  aria-valuetext="${Math.round(value * 100)}%"
                   type="range"
                   min="0"
                   max="100"
@@ -218,7 +271,7 @@ export function nowPlayingView(
     }
     <footer>
       <span class=${p.mode === "sonos_local_queue" ? "amber" : ""}
-        >● ${status} · ${count} speaker${count === 1 ? "" : "s"}</span
+        >● ${status} · ${count} speaker${count === 1 ? "" : "s"}${sleepSeconds > 0 ? ` · Sleep ${clock(sleepSeconds)}` : ""}</span
       ><small>Home Assistant / Media</small>
     </footer>`;
 }

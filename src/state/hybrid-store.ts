@@ -2,6 +2,14 @@ import type { Hass, CardConfig, Mode } from "../types";
 import { extractSpotifyTrackId } from "./audio-features";
 import { group } from "./sonos-service";
 
+function normalizeTitle(title?: string) {
+  return (title ?? "")
+    .normalize("NFKC")
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim()
+    .toLowerCase();
+}
+
 export function playback(
   hass: Hass,
   config: CardConfig,
@@ -31,14 +39,18 @@ export function playback(
     ["playing", "paused"].includes(spotify?.state ?? "");
   const source = attrs.source || "";
   const content = attrs.media_content_id || "";
+  const sonosTitle = normalizeTitle(attrs.media_title);
+  const remoteTitle = normalizeTitle(remote?.media_title);
+  const titleMatch = !!sonosTitle && sonosTitle === remoteTitle;
   const isSpotify =
     /spotify/i.test(source) ||
     /spotify/i.test(content) ||
     (!source &&
       matched &&
       (!content ||
-        /^x-rincon-queue:/i.test(content) ||
-        (!!attrs.media_title && attrs.media_title === remote?.media_title)));
+        (/^x-rincon-queue:/i.test(content) &&
+          (spotify?.state === "playing" || titleMatch)) ||
+        titleMatch));
   const mode: Mode = idle
     ? "idle"
     : !isSpotify
@@ -49,11 +61,13 @@ export function playback(
   const metadata = mode === "spotify_connect" ? remote : undefined;
   // A Sonos stream can keep the same proxy URL and content ID across tracks.
   // Keep stale SpotifyPlus metadata out of the art while its poll catches up.
-  const sameTrack =
-    !attrs.media_title ||
-    attrs.media_title.trim().toLowerCase() ===
-      metadata?.media_title?.trim().toLowerCase();
-  const duration = attrs.media_duration ?? metadata?.media_duration ?? 0;
+  const sameTrack = !!metadata && titleMatch;
+  const needsMetadataRefresh =
+    mode === "spotify_connect" && !sameTrack && !!sonosTitle;
+  const duration =
+    attrs.media_duration ??
+    (sameTrack ? metadata?.media_duration : undefined) ??
+    0;
   const sonosUpdated = Date.parse(attrs.media_position_updated_at ?? "");
   const remotePos =
     sameTrack && spotify?.state === entity?.state
@@ -79,7 +93,8 @@ export function playback(
     playing && Number.isFinite(updated)
       ? Math.max(0, (now - updated) / 1000)
       : 0;
-  const position = Math.min(duration, Math.max(0, rawPosition + elapsed));
+  const estimated = Math.max(0, rawPosition + elapsed);
+  const position = duration > 0 ? Math.min(duration, estimated) : estimated;
   const trackId =
     mode === "idle" || mode === "sonos_other"
       ? undefined
@@ -95,7 +110,7 @@ export function playback(
       : undefined);
   const seed = [
     content,
-    attrs.media_title || metadata?.media_title,
+    attrs.media_title,
     attrs.media_artist,
     attrs.media_album_name,
   ].join("|");
@@ -130,16 +145,19 @@ export function playback(
     positionUpdatedAt,
     source: source || "Audio",
     label: speaker?.label ?? attrs.friendly_name ?? room.coordinator,
-    title: attrs.media_title || metadata?.media_title || source || "Sonos",
+    // A player that omits the title can still display a Connect title.
+    // A blank title during a transition must not revive the previous track.
+    title: (attrs.media_title ?? metadata?.media_title)?.trim() || source || "Sonos",
     subtitle: [
-      attrs.media_artist || metadata?.media_artist,
-      attrs.media_album_name || metadata?.media_album_name,
+      attrs.media_artist || (sameTrack ? metadata?.media_artist : undefined),
+      attrs.media_album_name ||
+        (sameTrack ? metadata?.media_album_name : undefined),
     ]
       .filter(Boolean)
       .join(" · "),
     art: versionedArt,
-    alternateArt: sameTrack ? metadata?.sp_nowplaying_image_url : undefined,
     artCandidates,
+    needsMetadataRefresh,
     seed,
     shuffle: attrs.shuffle ?? metadata?.shuffle ?? false,
     repeat: attrs.repeat ?? metadata?.repeat ?? "off",

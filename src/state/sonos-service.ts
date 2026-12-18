@@ -1,5 +1,12 @@
 import type { CardConfig, Hass } from "../types";
 
+function available(hass: Hass, id: string) {
+  const state = hass.states[id];
+  return state && !["unavailable", "unknown"].includes(state.state)
+    ? state
+    : undefined;
+}
+
 export function group(hass: Hass, target: string) {
   const members = hass.states[target]?.attributes.group_members;
   const coordinator = members?.[0] || target;
@@ -7,19 +14,26 @@ export function group(hass: Hass, target: string) {
   const ids = Array.from(
     new Set(list?.length ? list : members?.length ? members : [target]),
   );
-  const levels = ids.flatMap((id) => {
-    const level = hass.states[id]?.attributes.volume_level;
+  const active = ids.flatMap((id) => {
+    const state = available(hass, id);
+    return state ? [{ id, attributes: state.attributes }] : [];
+  });
+  const levels = active.flatMap(({ id, attributes }) => {
+    const level = attributes.volume_level;
     return typeof level === "number" && Number.isFinite(level)
       ? [{ id, level }]
       : [];
   });
   const average =
     levels.reduce((total, m) => total + m.level, 0) / (levels.length || 1);
-  const states = ids.flatMap((id) => (hass.states[id] ? [hass.states[id]] : []));
   const muted =
-    (states.length > 0 &&
-      states.every((state) => state.attributes.is_volume_muted === true)) ||
-    (levels.length > 0 && average <= 0.001);
+    active.length > 0 &&
+    active.every(
+      (state) =>
+        state.attributes.is_volume_muted === true ||
+        (typeof state.attributes.volume_level === "number" &&
+          state.attributes.volume_level <= 0.001),
+    );
   return { coordinator, ids, levels, average, muted };
 }
 export function coordinatorRoom(
@@ -45,8 +59,11 @@ export function command(
   });
 }
 export function toggleGroup(hass: Hass, target: string, id: string) {
-  if (group(hass, target).ids.includes(id))
+  const { ids } = group(hass, target);
+  if (ids.includes(id)) {
+    if (ids.length <= 1) return Promise.resolve();
     return hass.callService("media_player", "unjoin", { entity_id: id });
+  }
   return command(hass, target, "join", { group_members: [id] });
 }
 export function setVolume(hass: Hass, id: string, level: number) {
@@ -57,9 +74,59 @@ export function setVolume(hass: Hass, id: string, level: number) {
 }
 export function setGroupVolume(hass: Hass, target: string, value: number) {
   const { levels, average } = group(hass, target);
+  const delta = value - average;
   return Promise.all(
-    levels.map(({ id, level }) =>
-      setVolume(hass, id, average ? (level * value) / average : value),
+    levels.map(({ id, level }) => setVolume(hass, id, level + delta)),
+  );
+}
+export function setMute(
+  hass: Hass,
+  entityId: string | string[],
+  muted: boolean,
+) {
+  if (Array.isArray(entityId)) {
+    entityId = entityId.filter((id) => available(hass, id));
+    if (!entityId.length) return Promise.resolve();
+  }
+  return hass.callService("media_player", "volume_mute", {
+    entity_id: entityId,
+    is_volume_muted: muted,
+  });
+}
+export function groupAll(hass: Hass, target: string, speakerIds: string[]) {
+  const { ids } = group(hass, target);
+  const current = new Set(ids);
+  const toJoin = Array.from(
+    new Set(
+      speakerIds.filter((id) => !current.has(id) && available(hass, id)),
     ),
   );
+  if (!toJoin.length) return Promise.resolve();
+  return command(hass, target, "join", { group_members: toJoin });
+}
+export function unjoinAll(hass: Hass, target: string) {
+  const { coordinator, ids } = group(hass, target);
+  const others = ids.filter((id) => id !== coordinator);
+  if (!others.length) return Promise.resolve();
+  return Promise.all(
+    others.map((entity_id) =>
+      hass.callService("media_player", "unjoin", { entity_id }),
+    ),
+  );
+}
+export function setSleepTimer(
+  hass: Hass,
+  target: string,
+  seconds: number | null,
+) {
+  const { coordinator } = group(hass, target);
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) {
+    return hass.callService("sonos", "clear_sleep_timer", {
+      entity_id: coordinator,
+    });
+  }
+  return hass.callService("sonos", "set_sleep_timer", {
+    entity_id: coordinator,
+    sleep_time: Math.round(seconds),
+  });
 }

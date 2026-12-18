@@ -5,7 +5,7 @@ export const wavyForm: VisualizerPlugin = {
   render(ctx, w, h, f) {
     ctx.globalCompositeOperation = "lighter";
     ctx.shadowColor = f.palette.glow;
-    ctx.shadowBlur = 10;
+    ctx.shadowBlur = f.preview ? 0 : 10;
     for (let i = 0; i < 12; i++) {
       ctx.beginPath();
       ctx.moveTo(0, h / 2);

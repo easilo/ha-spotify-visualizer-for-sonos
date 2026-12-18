@@ -1,6 +1,7 @@
 import { LitElement, css, html } from "lit";
 import { neutral } from "../state/color-extractor";
 import type { TrackAudioFeatures } from "../state/audio-features";
+import type { VisualizerPalette } from "../visualizers/types";
 import { AudioSynth } from "../visualizers/audio-synth";
 import { createPreset } from "../visualizers/registry";
 
@@ -13,70 +14,228 @@ export class VisualizerCanvas extends LitElement {
       height: 100%;
     }
   `;
-  preset = "mirrored_bars";
-  seed = "";
-  playing = false;
-  preview = false;
-  volume = 0.5;
-  muted = false;
-  position?: number;
-  features: TrackAudioFeatures | null = null;
-  palette = neutral;
+  static properties = {
+    preset: { attribute: false },
+    seed: { attribute: false },
+    playing: { attribute: false },
+    preview: { attribute: false },
+    volume: { attribute: false },
+    muted: { attribute: false },
+    position: { attribute: false },
+    features: { attribute: false },
+    palette: { attribute: false },
+    suspended: { attribute: false },
+  };
+  declare preset: string;
+  declare seed: string;
+  declare playing: boolean;
+  declare preview: boolean;
+  declare volume: number;
+  declare muted: boolean;
+  declare position: number | undefined;
+  declare features: TrackAudioFeatures | null;
+  declare palette: VisualizerPalette;
+  declare suspended: boolean;
   private frame = 0;
   private last = 0;
   private synth = new AudioSynth("");
   private track = "";
-  private plugin = createPreset(this.preset);
+  private plugin = createPreset("mirrored_bars");
+  private canvas?: HTMLCanvasElement;
   private ctx?: CanvasRenderingContext2D;
   private width = 0;
   private height = 0;
   private resize?: ResizeObserver;
+  private dprQuery?: MediaQueryList;
+  private motionQuery?: MediaQueryList;
+
+  constructor() {
+    super();
+    this.preset = "mirrored_bars";
+    this.seed = "";
+    this.playing = false;
+    this.preview = false;
+    this.volume = 0.5;
+    this.muted = false;
+    this.position = undefined;
+    this.features = null;
+    this.palette = neutral;
+    this.suspended = false;
+  }
+
   render() {
     return html`<canvas aria-hidden="true"></canvas>`;
   }
+
+  override updated(changed: Map<PropertyKey, unknown>) {
+    if (changed.has("preview")) {
+      this.syncCanvasSize();
+    }
+    if (this.suspended) {
+      this.stop();
+      return;
+    }
+    if (
+      changed.has("playing") ||
+      changed.has("muted") ||
+      changed.has("volume") ||
+      changed.has("suspended") ||
+      changed.has("preset") ||
+      changed.has("seed") ||
+      changed.has("features") ||
+      changed.has("palette") ||
+      changed.has("preview")
+    ) {
+      this.resume();
+    }
+  }
+
   connectedCallback() {
     super.connectedCallback();
     document.addEventListener("visibilitychange", this.visibility);
+    this.watchDpr();
+    this.watchMotion();
     void this.updateComplete.then(() => {
       if (!this.isConnected) return;
-      const canvas = this.renderRoot.querySelector("canvas")!;
+      const canvas = this.renderRoot.querySelector("canvas");
+      if (!canvas) return;
+      this.canvas = canvas;
       this.ctx = canvas.getContext("2d") ?? undefined;
       if (!this.ctx) return;
+      this.resize?.disconnect();
       this.resize = new ResizeObserver(([entry]) => {
         const { width, height } = entry.contentRect;
         this.width = width;
         this.height = height;
-        const scale = window.devicePixelRatio || 1;
-        canvas.width = Math.round(width * scale);
-        canvas.height = Math.round(height * scale);
-        this.ctx?.setTransform(scale, 0, 0, scale, 0, 0);
+        this.syncCanvasSize();
+        this.resume();
       });
       this.resize.observe(this);
-      this.visibility();
+      if (this.width > 0 && this.height > 0) {
+        this.syncCanvasSize();
+      }
+      this.resume();
     });
   }
+
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this.visibility);
     this.resize?.disconnect();
-    cancelAnimationFrame(this.frame);
+    this.resize = undefined;
+    this.dprQuery?.removeEventListener("change", this.onDprChange);
+    this.dprQuery = undefined;
+    this.motionQuery?.removeEventListener("change", this.onMotionChange);
+    this.motionQuery = undefined;
+    this.stop();
+    this.ctx = undefined;
+    this.canvas = undefined;
     super.disconnectedCallback();
   }
-  private visibility = () => {
-    cancelAnimationFrame(this.frame);
-    this.last = 0;
-    if (!document.hidden && this.ctx)
-      this.frame = requestAnimationFrame(this.draw);
-  };
-  private draw = (now: number) => {
-    const ctx = this.ctx;
-    if (!ctx || !this.isConnected || document.hidden) return;
-    this.frame = requestAnimationFrame(this.draw);
+
+  private stop() {
+    if (this.frame) {
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    }
+  }
+
+  private resume() {
     if (
+      this.frame ||
+      this.suspended ||
+      !this.isConnected ||
+      document.hidden ||
+      !this.ctx ||
       !this.width ||
-      !this.height ||
-      now - this.last < (this.preview ? 49 : 15)
+      !this.height
+    ) {
+      return;
+    }
+    this.last = 0;
+    this.frame = requestAnimationFrame(this.draw);
+  }
+
+  private syncCanvasSize() {
+    const canvas = this.canvas;
+    const ctx = this.ctx;
+    if (!canvas || !ctx || !this.width || !this.height) return;
+    const scale = Math.min(window.devicePixelRatio || 1, this.preview ? 1.5 : 2);
+    const nextWidth = Math.round(this.width * scale);
+    const nextHeight = Math.round(this.height * scale);
+    if (canvas.width !== nextWidth) canvas.width = nextWidth;
+    if (canvas.height !== nextHeight) canvas.height = nextHeight;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  }
+
+  private watchDpr() {
+    this.dprQuery?.removeEventListener("change", this.onDprChange);
+    this.dprQuery = undefined;
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
     )
       return;
+    const dpr = window.devicePixelRatio || 1;
+    const mq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+    if (!mq || typeof mq.addEventListener !== "function") return;
+    this.dprQuery = mq;
+    mq.addEventListener("change", this.onDprChange);
+  }
+
+  private onDprChange = () => {
+    this.watchDpr();
+    this.syncCanvasSize();
+    this.resume();
+  };
+
+  private watchMotion() {
+    this.motionQuery?.removeEventListener("change", this.onMotionChange);
+    this.motionQuery = undefined;
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    if (!mq || typeof mq.addEventListener !== "function") return;
+    this.motionQuery = mq;
+    mq.addEventListener("change", this.onMotionChange);
+  }
+
+  private onMotionChange = () => {
+    this.resume();
+  };
+
+  private prefersReducedMotion(): boolean {
+    if (this.motionQuery) return this.motionQuery.matches;
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function"
+    ) {
+      return (
+        window.matchMedia("(prefers-reduced-motion: reduce)")?.matches ?? false
+      );
+    }
+    return false;
+  }
+
+  private visibility = () => {
+    this.stop();
+    this.last = 0;
+    this.resume();
+  };
+
+  private draw = (now: number) => {
+    this.frame = 0;
+    const ctx = this.ctx;
+    if (!ctx || !this.isConnected || document.hidden || this.suspended) return;
+    if (!this.width || !this.height) return;
+    const reducedMotion = this.prefersReducedMotion();
+    const minInterval = reducedMotion ? 200 : this.preview ? 45 : 0;
+    if (minInterval > 0 && this.last > 0 && now - this.last < minInterval) {
+      this.frame = requestAnimationFrame(this.draw);
+      return;
+    }
     if (this.track !== this.seed) {
       this.synth = new AudioSynth(this.seed);
       this.track = this.seed;
@@ -92,6 +251,7 @@ export class VisualizerCanvas extends LitElement {
         features: this.features,
         muted: this.muted,
         position: this.position,
+        preview: this.preview,
       },
     );
     this.last = now;
@@ -100,5 +260,16 @@ export class VisualizerCanvas extends LitElement {
     ctx.fillRect(0, 0, this.width, this.height);
     this.plugin.render(ctx, this.width, this.height, f);
     ctx.restore();
+    const settled =
+      !this.preview &&
+      this.synth.isSettled(
+        this.playing,
+        this.muted,
+        this.volume,
+        this.features,
+      );
+    if (!this.suspended && !settled && !(reducedMotion && !this.playing)) {
+      this.frame = requestAnimationFrame(this.draw);
+    }
   };
 }

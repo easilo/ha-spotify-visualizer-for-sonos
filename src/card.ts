@@ -11,10 +11,14 @@ import { styles } from "./styles/card.styles";
 import { playback, type Playback } from "./state/hybrid-store";
 import {
   command,
+  group,
+  groupAll,
   setGroupVolume,
+  setMute,
+  setSleepTimer,
   setVolume,
   toggleGroup,
-  group,
+  unjoinAll,
 } from "./state/sonos-service";
 import { SpotifyService } from "./state/spotify-service";
 import {
@@ -33,24 +37,41 @@ import { searchOverlay } from "./components/overlays/search-overlay";
 import { speakersOverlay } from "./components/overlays/speakers-overlay";
 import { visualizerOverlay } from "./components/overlays/visualizer-overlay";
 import { queueOverlay } from "./components/overlays/queue-overlay";
+import { sleepOverlay } from "./components/overlays/sleep-overlay";
+
+const VOLUME_TOLERANCE = 0.015;
+const VOLUME_HOLD_MS = 1500;
+const SEEK_HOLD_MS = 3000;
+const SEEK_TOLERANCE_S = 1.5;
+const METADATA_REFRESH_COOLDOWN_MS = 5000;
+const IDLE_CHECK_TICKS = 15;
+const QUICK_PLAY_PER_CATEGORY = 4;
 
 export class SpotifySonosCard extends LitElement {
   static styles = styles;
   static properties = { hass: { attribute: false } };
   declare hass: Hass;
+
   private config!: CardConfig;
   private target = "";
   private fallback?: { coordinator: string; reportedAt: number };
   private timer?: number;
-  private volumeTimer?: number;
+  private tickCount = 0;
   private searchTimer?: number;
   private seek?: number;
+  private seekSeed?: string;
+  private seeking = false;
   private seekTimer?: number;
   private roomTimers = new Map<string, number>();
+  private roomHoldTimers = new Map<string, number>();
   private roomVolumes = new Map<string, number>();
   private volume?: number;
   private panel?: Panel;
-  private busy = false;
+  private locks = new Map<string, number>();
+  private lockSeq = 0;
+  private activeActions = 0;
+  private session = 0;
+  private roomVersion = 0;
   private error = "";
   private query = "";
   private category: Category = "tracks";
@@ -65,10 +86,25 @@ export class SpotifySonosCard extends LitElement {
   private art?: string;
   private colorKey = "";
   private colorExtracted = false;
+  private colorLoading = false;
+  private artAbort?: AbortController;
   private palette = neutral;
   private featureTrackId = "";
   private audioFeatures: TrackAudioFeatures | null = null;
   private featureAbort?: AbortController;
+  private quickPlay: Item[] = [];
+  private quickPlayLoaded = false;
+  private quickPlayLoading = false;
+  private sleepEnds = new Map<string, number>();
+  private kiosk = false;
+  private snapshot?: Playback;
+  private spotifyCache?: {
+    hass: Hass;
+    config: CardConfig;
+    service: SpotifyService;
+  };
+  private metadataRefresh = new Map<string, number>();
+  private pendingMetadataTitle?: string;
   private wasPlaying = false;
   private lastPlaying?: { seed: string; position: number };
   private pausedPosition?: { seed: string; position: number };
@@ -79,60 +115,154 @@ export class SpotifySonosCard extends LitElement {
     rawUpdated: string;
   };
 
-  setConfig(config: CardConfig) {
-    validateConfig(config);
-    this.close();
-    this.clearInput();
-    this.clearFeatures();
-    this.config = config;
-    this.target = config.default_speaker;
-    this.fallback = undefined;
-    this.art = undefined;
-    this.colorKey = "";
-    this.colorExtracted = false;
-    this.resetTimeline();
-    this.requestUpdate();
+  static getStubConfig(): CardConfig {
+    return {
+      type: "custom:spotify-sonos-card",
+      spotifyplus_entity: "media_player.spotifyplus",
+      default_speaker: "media_player.living_room",
+      speakers: [
+        {
+          entity_id: "media_player.living_room",
+          spotify_name: "Living Room",
+          label: "Living Room",
+        },
+      ],
+    };
   }
+
   getCardSize() {
     return 9;
   }
-  connectedCallback() {
-    super.connectedCallback();
-    this.timer = window.setInterval(() => {
-      if (document.hidden || !this.hass || !this.config) return;
-      this.requestUpdate();
-      if (this.panel === "queue" && Date.now() >= this.nextPoll)
-        void this.refreshQueue();
-    }, 1000);
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6, rows: 6, min_rows: 5 };
   }
-  disconnectedCallback() {
-    window.clearInterval(this.timer);
+
+  setConfig(config: CardConfig) {
+    validateConfig(config);
+    this.session++;
+    this.roomVersion++;
+    this.locks.clear();
+    this.activeActions = 0;
+    this.close();
     this.clearInput();
     this.clearFeatures();
+    this.clearArt();
+    this.applyHostPalette();
+    this.config = config;
+    this.target = config.default_speaker;
+    this.fallback = undefined;
+    this.snapshot = undefined;
+    this.spotifyCache = undefined;
+    this.quickPlay = [];
+    this.quickPlayLoaded = false;
+    this.quickPlayLoading = false;
+    this.sleepEnds.clear();
+    this.metadataRefresh.clear();
+    this.pendingMetadataTitle = undefined;
+    this.resetTimeline();
+    this.requestUpdate();
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    this.requestUpdate();
+    window.clearInterval(this.timer);
+    this.tickCount = 0;
+    document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.addEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.removeEventListener("keydown", this.handleKeyDown);
+    document.addEventListener("keydown", this.handleKeyDown);
+    this.timer = window.setInterval(() => {
+      if (document.hidden || !this.hass || !this.config) return;
+      this.tickCount++;
+      const now = Date.now();
+      const p = this.snapshot ?? this.computeState(now);
+      const sleepTick = this.sleepEnds.has(p.room.coordinator);
+      if (
+        p.playing ||
+        this.panel === "queue" ||
+        sleepTick ||
+        (p.mode !== "idle" && this.tickCount % IDLE_CHECK_TICKS === 0)
+      ) {
+        this.requestUpdate();
+      }
+      if (this.panel === "queue" && now >= this.nextPoll) {
+        void this.refreshQueue();
+      }
+    }, 1000);
+  }
+
+  disconnectedCallback() {
+    this.session++;
+    this.roomVersion++;
+    this.locks.clear();
+    this.activeActions = 0;
+    this.quickPlayLoading = false;
+    window.clearInterval(this.timer);
+    this.timer = undefined;
+    document.removeEventListener("fullscreenchange", this.handleFullscreenChange);
+    document.removeEventListener("keydown", this.handleKeyDown);
+    this.exitKiosk();
+    this.clearInput();
+    this.clearFeatures();
+    this.clearArt();
+    this.applyHostPalette();
+    this.snapshot = undefined;
     this.close();
     super.disconnectedCallback();
   }
+
+  private get busy() {
+    return this.activeActions > 0;
+  }
+
   private clearFeatures() {
     this.featureAbort?.abort();
     this.featureAbort = undefined;
     this.featureTrackId = "";
     this.audioFeatures = null;
   }
+
+  private clearArt() {
+    this.artAbort?.abort();
+    this.artAbort = undefined;
+    this.art = undefined;
+    this.colorKey = "";
+    this.colorExtracted = false;
+    this.colorLoading = false;
+    this.palette = neutral;
+  }
+
   private clearInput() {
     window.clearTimeout(this.seekTimer);
+    this.seekTimer = undefined;
+    this.seeking = false;
+    this.seek = undefined;
+    this.seekSeed = undefined;
     this.roomTimers.forEach((timer) => window.clearTimeout(timer));
     this.roomTimers.clear();
+    this.roomHoldTimers.forEach((timer) => window.clearTimeout(timer));
+    this.roomHoldTimers.clear();
     this.roomVolumes.clear();
-    window.clearTimeout(this.volumeTimer);
     this.volume = undefined;
-    this.seek = undefined;
   }
+
   private get spotify() {
-    return new SpotifyService(this.hass, this.config);
+    if (
+      this.spotifyCache &&
+      this.spotifyCache.hass === this.hass &&
+      this.spotifyCache.config === this.config
+    ) {
+      return this.spotifyCache.service;
+    }
+    const service = new SpotifyService(this.hass, this.config);
+    this.spotifyCache = { hass: this.hass, config: this.config, service };
+    return service;
   }
-  private get state() {
+
+  private computeState(now: number) {
     const id = group(this.hass, this.target).coordinator;
-    const now = Date.now();
     // Allow Sonos and SpotifyPlus time to publish their first states after a bounce.
     const grace = Math.max(30, this.config.poll_interval_seconds ?? 15) * 1000;
     const forced =
@@ -140,6 +270,11 @@ export class SpotifySonosCard extends LitElement {
       now - this.fallback.reportedAt < grace;
     return playback(this.hass, this.config, this.target, now, forced);
   }
+
+  private get state() {
+    return this.computeState(Date.now());
+  }
+
   private applyHostPalette() {
     const {
       primary,
@@ -156,6 +291,7 @@ export class SpotifySonosCard extends LitElement {
     this.style.setProperty("--accent-tint", tint);
     this.style.setProperty("--accent-border", border);
   }
+
   private updateArt(p: Playback) {
     if (p.art || p.mode !== "idle") this.art = p.art;
     const candidates = Array.from(
@@ -167,29 +303,45 @@ export class SpotifySonosCard extends LitElement {
       ? JSON.stringify([candidates, p.seed])
       : "";
     if (key === this.colorKey) return;
+    this.artAbort?.abort();
+    this.artAbort = undefined;
     this.colorKey = key;
     this.colorExtracted = false;
+    this.colorLoading = false;
     if (!key) {
       this.palette = neutral;
       return;
     }
-    void extractPaletteFromSources(candidates).then((palette) => {
-      if (this.colorKey !== key || !palette) return;
-      this.colorExtracted = true;
-      this.palette = palette;
-      this.requestUpdate();
-    });
+    const controller = new AbortController();
+    this.artAbort = controller;
+    this.colorLoading = true;
+    void extractPaletteFromSources(candidates, controller.signal).then(
+      (palette) => {
+        if (this.colorKey !== key || controller.signal.aborted) return;
+        this.artAbort = undefined;
+        this.colorLoading = false;
+        if (!palette) return;
+        this.colorExtracted = true;
+        this.palette = palette;
+        this.requestUpdate();
+      },
+    );
   }
+
   private handleArtLoad = (image: HTMLImageElement) => {
-    if (this.colorExtracted || !this.colorKey) return;
+    if (this.colorExtracted || this.colorLoading || !this.colorKey) return;
     const key = this.colorKey;
+    this.colorLoading = true;
     void extractPaletteFromImage(image).then((palette) => {
-      if (this.colorKey !== key || !palette) return;
+      if (this.colorKey !== key) return;
+      this.colorLoading = false;
+      if (!palette) return;
       this.colorExtracted = true;
       this.palette = palette;
       this.requestUpdate();
     });
   };
+
   private updateFeatures(p: Playback) {
     const nextId =
       this.config.audio_features_lookup !== false &&
@@ -212,6 +364,150 @@ export class SpotifySonosCard extends LitElement {
       this.requestUpdate();
     });
   }
+
+  private ensureQuickPlay() {
+    if (
+      this.quickPlayLoaded ||
+      this.quickPlayLoading ||
+      !this.hass ||
+      !this.config
+    ) {
+      return;
+    }
+    this.quickPlayLoading = true;
+    const session = this.session;
+    const service = this.spotify;
+    void Promise.all([
+      service.favorites(QUICK_PLAY_PER_CATEGORY),
+      service.recent(QUICK_PLAY_PER_CATEGORY),
+    ]).then(
+      ([favorites, recent]) => {
+        if (this.session !== session) return;
+        const seen = new Set<string>();
+        const combined: Item[] = [];
+        for (const entry of [
+          ...favorites.slice(0, QUICK_PLAY_PER_CATEGORY),
+          ...recent.slice(0, QUICK_PLAY_PER_CATEGORY),
+        ]) {
+          if (seen.has(entry.uri)) continue;
+          seen.add(entry.uri);
+          combined.push(entry);
+        }
+        this.quickPlay = combined;
+        this.quickPlayLoaded = true;
+        this.quickPlayLoading = false;
+        this.requestUpdate();
+      },
+      () => {
+        if (this.session !== session) return;
+        this.quickPlayLoaded = true;
+        this.quickPlayLoading = false;
+      },
+    );
+  }
+
+  private async maybeRefreshMetadata(p: Playback, now: number) {
+    const title = p.needsMetadataRefresh ? p.title.trim().toLowerCase() : undefined;
+    if (this.pendingMetadataTitle === title) return;
+    this.pendingMetadataTitle = title;
+    if (!title) return;
+    for (const [key, at] of this.metadataRefresh) {
+      if (now - at >= METADATA_REFRESH_COOLDOWN_MS) this.metadataRefresh.delete(key);
+    }
+    if (this.metadataRefresh.has(title)) return;
+    this.metadataRefresh.set(title, now);
+    try {
+      await this.hass.callService("homeassistant", "update_entity", {
+        entity_id: this.config.spotifyplus_entity,
+      });
+    } catch {
+      // Normal SpotifyPlus polling will still refresh the track.
+    }
+  }
+
+  private getSleepSeconds(coordinator: string, now: number) {
+    const end = this.sleepEnds.get(coordinator);
+    if (end === undefined) return 0;
+    const remaining = Math.ceil((end - now) / 1000);
+    if (remaining <= 0) {
+      this.sleepEnds.delete(coordinator);
+      return 0;
+    }
+    return remaining;
+  }
+
+  private setSleep = (seconds: number | null) =>
+    this.run("sleep", async () => {
+      const roomVersion = this.roomVersion;
+      const target = this.target;
+      const coordinator = group(this.hass, target).coordinator;
+      await setSleepTimer(this.hass, target, seconds);
+      if (this.roomVersion !== roomVersion) return;
+      if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) {
+        this.sleepEnds.delete(coordinator);
+      } else {
+        this.sleepEnds.set(
+          coordinator,
+          Date.now() + Math.round(seconds) * 1000,
+        );
+      }
+      this.close();
+    });
+
+  private setKiosk(active: boolean) {
+    const changed = this.kiosk !== active;
+    this.kiosk = active;
+    this.toggleAttribute("kiosk", active);
+    if (changed) this.requestUpdate();
+  }
+
+  private get ownsFullscreen() {
+    // HA nests cards in shadow roots. Document.fullscreenElement can be an ancestor.
+    const root = this.getRootNode() as Document | ShadowRoot;
+    return root.fullscreenElement === this || document.fullscreenElement === this;
+  }
+
+  private exitKiosk() {
+    const wasFullscreen = this.ownsFullscreen;
+    this.setKiosk(false);
+    if (wasFullscreen && typeof document.exitFullscreen === "function") {
+      try {
+        void Promise.resolve(document.exitFullscreen()).catch(() => {});
+      } catch {
+        /* Ignore fullscreen exit errors. */
+      }
+    }
+  }
+
+  private toggleKiosk = () => {
+    if (this.kiosk) {
+      this.exitKiosk();
+      return;
+    }
+    this.setKiosk(true);
+    if (typeof this.requestFullscreen === "function") {
+      try {
+        void Promise.resolve(this.requestFullscreen()).catch(() => {
+          /* Keep CSS kiosk fallback when fullscreen is denied. */
+        });
+      } catch {
+        /* Keep CSS kiosk fallback when fullscreen is unavailable. */
+      }
+    }
+  };
+
+  private handleFullscreenChange = () => {
+    if (this.kiosk && !this.ownsFullscreen) {
+      this.setKiosk(false);
+    }
+  };
+
+  private handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && this.kiosk && !this.panel) {
+      this.exitKiosk();
+    }
+  };
+
   private fail(error: unknown) {
     this.error =
       error instanceof Error
@@ -222,20 +518,40 @@ export class SpotifySonosCard extends LitElement {
           );
     this.requestUpdate();
   }
-  private async run(action: () => Promise<unknown>) {
-    if (this.busy) return;
-    this.busy = true;
+
+  private async run(
+    scope: string | null,
+    action: () => Promise<unknown>,
+    roomScoped = true,
+  ) {
+    if (scope && this.locks.has(scope)) return;
+    const session = this.session;
+    const roomVersion = this.roomVersion;
+    const lockId = ++this.lockSeq;
+    if (scope) this.locks.set(scope, lockId);
+    this.activeActions++;
     this.error = "";
     this.requestUpdate();
     try {
       await action();
     } catch (e) {
-      this.fail(e);
+      if (
+        this.session === session &&
+        (!roomScoped || this.roomVersion === roomVersion)
+      ) {
+        this.fail(e);
+      }
     } finally {
-      this.busy = false;
-      this.requestUpdate();
+      if (this.session === session) {
+        if (scope && this.locks.get(scope) === lockId) {
+          this.locks.delete(scope);
+        }
+        this.activeActions = Math.max(0, this.activeActions - 1);
+        this.requestUpdate();
+      }
     }
   }
+
   private close = () => {
     this.renderRoot?.querySelector("dialog")?.close();
     this.panel = undefined;
@@ -245,29 +561,42 @@ export class SpotifySonosCard extends LitElement {
     this.polling = false;
     this.loading = false;
     window.clearTimeout(this.searchTimer);
+    this.searchTimer = undefined;
     this.requestUpdate();
   };
+
   private open = (panel: Panel) => {
     this.close();
     this.panel = panel;
     if (panel === "queue") {
       this.queue = undefined;
+      this.nextPoll = 0;
       void this.refreshQueue();
     }
     if (panel === "search") {
       this.query = "";
       this.results = [];
       this.added.clear();
+      this.ensureQuickPlay();
     }
     this.requestUpdate();
     void this.updateComplete.then(() => {
+      if (!this.isConnected || this.panel !== panel) return;
       const dialog = this.renderRoot.querySelector("dialog");
-      if (dialog && !dialog.open && this.isConnected) dialog.showModal();
+      if (dialog && !dialog.open) dialog.showModal();
+      if (panel === "search") {
+        this.renderRoot
+          .querySelector<HTMLInputElement>('input[type="search"]')
+          ?.focus();
+      }
     });
   };
+
   private search = (query: string, category: Category) => {
     window.clearTimeout(this.searchTimer);
+    this.searchTimer = undefined;
     const revision = ++this.revision;
+    const session = this.session;
     this.error = "";
     this.query = query;
     this.category = category;
@@ -276,39 +605,73 @@ export class SpotifySonosCard extends LitElement {
     this.requestUpdate();
     if (!this.loading) return;
     this.searchTimer = window.setTimeout(async () => {
+      this.searchTimer = undefined;
       try {
         const results = await this.spotify.search(category, query.trim());
-        if (revision === this.revision) this.results = results;
+        if (this.session === session && revision === this.revision) {
+          this.results = results;
+        }
       } catch (e) {
-        if (revision === this.revision) this.fail(e);
+        if (this.session === session && revision === this.revision) {
+          this.fail(e);
+        }
       } finally {
-        if (revision === this.revision) {
+        if (this.session === session && revision === this.revision) {
           this.loading = false;
           this.requestUpdate();
         }
       }
     }, 350);
   };
+
+  private get queueMutationLocked() {
+    return (
+      this.locks.has("play") ||
+      this.locks.has("skip") ||
+      Array.from(this.locks.keys()).some((key) => key.startsWith("add:")) ||
+      this.locks.has("group")
+    );
+  }
+
   private async refreshQueue() {
     if (
       this.polling ||
       this.confirm ||
-      this.busy ||
+      this.queueMutationLocked ||
       this.state.mode !== "spotify_connect"
-    )
+    ) {
       return;
+    }
     const revision = this.revision;
+    const session = this.session;
+    const roomVersion = this.roomVersion;
     this.polling = true;
     try {
       const queue = await this.spotify.queue();
-      if (revision === this.revision && !this.confirm && !this.busy) {
+      if (
+        this.session === session &&
+        this.roomVersion === roomVersion &&
+        revision === this.revision &&
+        !this.confirm &&
+        !this.queueMutationLocked
+      ) {
         this.queue = queue;
         this.error = "";
       }
     } catch (e) {
-      if (revision === this.revision) this.fail(e);
+      if (
+        this.session === session &&
+        this.roomVersion === roomVersion &&
+        revision === this.revision
+      ) {
+        this.fail(e);
+      }
     } finally {
-      if (revision === this.revision) {
+      if (
+        this.session === session &&
+        this.roomVersion === roomVersion &&
+        revision === this.revision
+      ) {
         this.polling = false;
         this.nextPoll =
           Date.now() + (this.config.poll_interval_seconds ?? 15) * 1000;
@@ -316,106 +679,153 @@ export class SpotifySonosCard extends LitElement {
       }
     }
   }
+
   private play = (uri: string) =>
-    this.run(async () => {
-      const id = this.state.room.coordinator;
-      const mode = await this.spotify.play(this.target, uri);
+    this.run("play", async () => {
+      const roomVersion = this.roomVersion;
+      const target = this.target;
+      const id = group(this.hass, target).coordinator;
+      const revision = this.revision;
+      const mode = await this.spotify.play(target, uri);
+      if (this.roomVersion !== roomVersion) return;
       this.fallback =
         mode === "sonos_local_queue"
           ? { coordinator: id, reportedAt: Date.now() }
           : undefined;
-      this.close();
+      if (revision === this.revision) this.close();
     });
+
   private skip = (position: number) => {
     if (position > 5) {
       this.confirm = position;
       this.requestUpdate();
       return;
     }
-    const id = this.state.room.coordinator;
+    if (this.confirm !== undefined) {
+      this.confirm = undefined;
+      this.requestUpdate();
+    }
+    const roomVersion = this.roomVersion;
     const revision = this.revision;
-    void this.run(async () => {
+    const id = this.state.room.coordinator;
+    void this.run("skip", async () => {
+      this.resetTimeline();
       for (let i = 0; i < position; i++) {
         if (i) await new Promise((resolve) => window.setTimeout(resolve, 350));
         if (
+          this.roomVersion !== roomVersion ||
           revision !== this.revision ||
           this.state.room.coordinator !== id ||
           this.state.mode !== "spotify_connect"
-        )
+        ) {
           return;
+        }
         await command(this.hass, this.state.transport, "media_next_track");
       }
-      this.close();
+      if (this.roomVersion === roomVersion && revision === this.revision) {
+        this.close();
+      }
     });
   };
+
   private changeRoom = (id: string) =>
-    this.run(async () => {
+    this.run("group", async () => {
+      const session = this.session;
+      const roomVersion = this.roomVersion;
+      const current = this.state;
       if (
-        this.state.mode === "spotify_connect" &&
-        !this.state.room.ids.includes(id)
-      )
+        current.mode === "spotify_connect" &&
+        !current.room.ids.includes(id)
+      ) {
         await this.spotify.transfer(id);
+      }
+      if (this.session !== session || this.roomVersion !== roomVersion) return;
+      this.roomVersion++;
+      this.locks.delete("play");
+      for (const key of this.locks.keys()) {
+        if (key.startsWith("add:")) this.locks.delete(key);
+      }
+      this.locks.delete("skip");
+      this.locks.delete("sleep");
       this.clearInput();
+      this.clearFeatures();
+      this.clearArt();
+      this.applyHostPalette();
       this.target = id;
-      this.art = undefined;
-      this.colorKey = "";
-      this.colorExtracted = false;
+      this.snapshot = undefined;
+      this.metadataRefresh.clear();
+      this.pendingMetadataTitle = undefined;
       this.resetTimeline();
       this.close();
     });
-  private setRoom = (id: string, level: number) => {
-    const clamped = Math.round(Math.max(0, Math.min(1, level)) * 100) / 100;
-    this.roomVolumes.set(id, clamped);
-    this.requestUpdate();
+
+  private clearVolume(id: string) {
     window.clearTimeout(this.roomTimers.get(id));
-    this.roomTimers.set(
-      id,
-      window.setTimeout(async () => {
-        this.roomTimers.delete(id);
-        try {
-          await setVolume(this.hass, id, clamped);
-        } catch (e) {
-          this.fail(e);
-        } finally {
-          if (this.roomVolumes.get(id) === clamped) {
-            this.roomVolumes.delete(id);
-            this.requestUpdate();
-          }
-        }
-      }, 120),
-    );
-  };
+    window.clearTimeout(this.roomHoldTimers.get(id));
+    this.roomTimers.delete(id);
+    this.roomHoldTimers.delete(id);
+    if (id === "group") this.volume = undefined;
+    else this.roomVolumes.delete(id);
+  }
+
+  private scheduleVolume(id: string, value: number) {
+    const level = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
+    const target = this.target;
+    const coordinator = group(this.hass, target).coordinator;
+    this.clearVolume(id);
+    if (id === "group") this.volume = level;
+    else this.roomVolumes.set(id, level);
+    this.requestUpdate();
+
+    const release = () => {
+      this.clearVolume(id);
+      this.requestUpdate();
+    };
+    const timer = window.setTimeout(async () => {
+      this.roomTimers.delete(id);
+      if (id === "group" && group(this.hass, target).coordinator !== coordinator) {
+        release();
+        return;
+      }
+      // Bound the optimistic value even if a service promise never resolves.
+      const hold = window.setTimeout(release, VOLUME_HOLD_MS);
+      this.roomHoldTimers.set(id, hold);
+      try {
+        if (id === "group") await setGroupVolume(this.hass, target, level);
+        else await setVolume(this.hass, id, level);
+        if (this.roomHoldTimers.get(id) === hold) this.requestUpdate();
+      } catch (e) {
+        if (this.roomHoldTimers.get(id) !== hold) return;
+        release();
+        this.fail(e);
+      }
+    }, 120);
+    this.roomTimers.set(id, timer);
+  }
+
+  private setRoom = (id: string, level: number) => this.scheduleVolume(id, level);
+
   private stepRoom = (id: string, delta: number) => {
     const current =
       this.roomVolumes.get(id) ?? this.hass.states[id]?.attributes.volume_level;
-    if (current === undefined) return;
-    this.setRoom(id, current + delta);
+    if (current !== undefined) this.setRoom(id, current + delta);
   };
-  private setGroup = (value: number) => {
-    const clamped = Math.round(Math.max(0, Math.min(1, value)) * 100) / 100;
-    this.volume = clamped;
-    this.requestUpdate();
-    window.clearTimeout(this.volumeTimer);
-    const coordinator = this.state.room.coordinator;
-    this.volumeTimer = window.setTimeout(async () => {
-      try {
-        if (this.state.room.coordinator === coordinator)
-          await setGroupVolume(this.hass, this.target, clamped);
-      } catch (e) {
-        this.fail(e);
-      } finally {
-        if (this.volume === clamped) {
-          this.volume = undefined;
-          this.requestUpdate();
-        }
-      }
-    }, 120);
-  };
+
+  private setGroup = (value: number) => this.scheduleVolume("group", value);
+
   private stepGroup = (delta: number) => {
     const room = this.state.room;
     if (!room.levels.length) return;
     this.setGroup((this.volume ?? room.average) + delta);
   };
+
+  private toggleGroupMute = () => {
+    const current = this.state;
+    const muted =
+      current.muted || (this.volume !== undefined && this.volume <= 0);
+    return this.run(null, () => setMute(this.hass, current.room.ids, !muted));
+  };
+
   private overlay(p: Playback, preset: string) {
     switch (this.panel) {
       case "search":
@@ -428,11 +838,21 @@ export class SpotifySonosCard extends LitElement {
           this.added,
           this.search,
           this.play,
-          (uri) =>
-            this.run(async () => {
-              await this.spotify.add(this.target, uri);
-              this.added.add(uri);
-            }),
+          (uri) => {
+            const roomVersion = this.roomVersion;
+            const revision = this.revision;
+            const target = this.target;
+            return this.run(`add:${uri}`, async () => {
+              await this.spotify.add(target, uri);
+              if (
+                this.roomVersion === roomVersion &&
+                this.revision === revision
+              ) {
+                this.added.add(uri);
+              }
+            });
+          },
+          this.quickPlay,
         );
       case "queue":
         return p.mode === "spotify_connect"
@@ -454,47 +874,114 @@ export class SpotifySonosCard extends LitElement {
           this.config.speakers,
           p.room,
           this.changeRoom,
-          (id) => this.run(() => toggleGroup(this.hass, this.target, id)),
+          (id) => this.run("group", () => toggleGroup(this.hass, this.target, id)),
           this.setRoom,
           this.stepRoom,
           this.roomVolumes,
+          (id, muted) => this.run(null, () => setMute(this.hass, id, muted)),
+          () =>
+            this.run("group", () =>
+              groupAll(
+                this.hass,
+                this.target,
+                this.config.speakers.map((s) => s.entity_id),
+              ),
+            ),
+          () => this.run("group", () => unjoinAll(this.hass, this.target)),
         );
       case "visualizers":
-        return visualizerOverlay(preset, this.palette, (id) =>
-          this.run(async () => {
-            await selectPreset(
-              this.hass,
-              id,
-              this.config.visualizer_select_entity,
-            );
-            this.close();
-          }),
-        );
+        return visualizerOverlay(preset, this.palette, (id) => {
+          const session = this.session;
+          return this.run(
+            "preset",
+            async () => {
+              await selectPreset(
+                this.hass,
+                id,
+                this.config.visualizer_select_entity,
+              );
+              if (this.session === session) this.close();
+            },
+            false,
+          );
+        });
+      case "sleep":
+        return sleepOverlay(this.setSleep);
       default:
         return html``;
     }
   }
+
+  private reconcilePendingInputs(p: Playback) {
+    if (
+      this.volume !== undefined &&
+      this.roomHoldTimers.has("group") &&
+      p.room.levels.length &&
+      Math.abs(p.room.average - this.volume) <= VOLUME_TOLERANCE
+    ) {
+      this.clearVolume("group");
+    }
+    for (const [id, pending] of this.roomVolumes) {
+      if (!this.roomHoldTimers.has(id)) continue;
+      const current = this.hass.states[id]?.attributes.volume_level;
+      if (
+        typeof current === "number" &&
+        Math.abs(current - pending) <= VOLUME_TOLERANCE
+      ) {
+        this.clearVolume(id);
+      }
+    }
+    if (
+      this.seek !== undefined &&
+      !this.seeking &&
+      (this.seekSeed !== p.seed ||
+        Math.abs(p.position - this.seek) <= SEEK_TOLERANCE_S)
+    ) {
+      window.clearTimeout(this.seekTimer);
+      this.seekTimer = undefined;
+      this.seek = undefined;
+      this.seekSeed = undefined;
+    }
+  }
+
   protected willUpdate() {
-    if (!this.config || !this.hass) return;
-    const p = this.state;
+    if (!this.isConnected || !this.config || !this.hass) {
+      this.snapshot = undefined;
+      return;
+    }
+    const now = Date.now();
+    const p = this.computeState(now);
+    this.snapshot = p;
     if (
       p.mode === "spotify_connect" ||
       (this.fallback &&
-        Date.now() - this.fallback.reportedAt > 30000 &&
+        now - this.fallback.reportedAt > 30000 &&
         p.mode !== "sonos_local_queue")
-    )
+    ) {
       this.fallback = undefined;
+    }
+    this.reconcilePendingInputs(p);
     this.updateArt(p);
     this.updateFeatures(p);
     this.updateTimeline(p);
+    void this.maybeRefreshMetadata(p, now);
+    if (p.mode === "idle" && !p.unavailable) this.ensureQuickPlay();
     this.applyHostPalette();
   }
+
   private resetTimeline() {
     this.wasPlaying = false;
     this.lastPlaying = undefined;
     this.pausedPosition = undefined;
     this.resumeAnchor = undefined;
+    if (!this.seeking) {
+      window.clearTimeout(this.seekTimer);
+      this.seekTimer = undefined;
+      this.seek = undefined;
+      this.seekSeed = undefined;
+    }
   }
+
   private anchoredPosition(p: Playback, now: number) {
     const anchor = this.resumeAnchor;
     if (!anchor || anchor.seed !== p.seed) return undefined;
@@ -502,7 +989,9 @@ export class SpotifySonosCard extends LitElement {
     const pos = anchor.position + elapsed;
     return p.duration > 0 ? Math.min(p.duration, pos) : pos;
   }
+
   private updateTimeline(p: Playback) {
+    if (this.seeking) return;
     if (p.mode === "idle") {
       this.resetTimeline();
       return;
@@ -553,23 +1042,17 @@ export class SpotifySonosCard extends LitElement {
       this.pausedPosition = { seed: p.seed, position: held };
     }
   }
+
+  private feedbackRegion(active: boolean) {
+    return html`<div class="feedback"><p role="status">${active && this.busy ? "Working…" : nothing}</p><p role="alert">${active && this.error ? this.error : nothing}</p></div>`;
+  }
+
   render() {
     if (!this.config || !this.hass) return nothing;
-    const p = this.state;
+    const now = Date.now();
+    const p = this.snapshot ?? this.computeState(now);
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
-    const {
-      primary,
-      secondary,
-      glow,
-      glowSecondary = neutral.glowSecondary!,
-      tint = neutral.tint!,
-      border = neutral.border!,
-    } = this.palette;
-    const feedback = html`${this.busy ? html`<p role="status">Working…</p>` : nothing}
-    ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
-    return html`<ha-card
-      style=${`--accent-primary:${primary};--accent-secondary:${secondary};--accent-glow:${glow};--accent-glow-secondary:${glowSecondary};--accent-tint:${tint};--accent-border:${border}`}
-    >
+    return html`<ha-card class=${this.kiosk ? "kiosk" : nothing}>
       ${nowPlayingView(
         p,
         this.art,
@@ -579,20 +1062,28 @@ export class SpotifySonosCard extends LitElement {
           open: this.open,
           volume: this.setGroup,
           stepVolume: this.stepGroup,
+          mute: this.toggleGroupMute,
+          toggleKiosk: this.toggleKiosk,
+          play: this.play,
           artLoaded: this.handleArtLoad,
           command: (service, data) => {
-            if (
-              service === "media_previous_track" ||
-              service === "media_next_track"
-            )
-              this.resetTimeline();
-            return this.run(() =>
-              command(this.hass, p.transport, service, data),
-            );
+            const target = p.transport;
+            return this.run(null, () => {
+              if (
+                service === "media_previous_track" ||
+                service === "media_next_track"
+              ) {
+                this.resetTimeline();
+              }
+              return command(this.hass, target, service, data);
+            });
           },
           seek: (position, commit) => {
             window.clearTimeout(this.seekTimer);
+            this.seekTimer = undefined;
+            this.seeking = !commit;
             this.seek = position;
+            this.seekSeed = p.seed;
             this.resumeAnchor = undefined;
             if (this.pausedPosition?.seed === p.seed)
               this.pausedPosition = { seed: p.seed, position };
@@ -600,29 +1091,55 @@ export class SpotifySonosCard extends LitElement {
               this.lastPlaying = { seed: p.seed, position };
             this.requestUpdate();
             if (commit) {
-              void this.run(() =>
-                command(this.hass, p.transport, "media_seek", {
-                  seek_position: position,
-                }),
-              );
+              const roomVersion = this.roomVersion;
+              const target = p.transport;
+              void this.run(null, async () => {
+                try {
+                  await command(this.hass, target, "media_seek", {
+                    seek_position: position,
+                  });
+                } catch (e) {
+                  if (
+                    this.roomVersion === roomVersion &&
+                    this.seek === position
+                  ) {
+                    window.clearTimeout(this.seekTimer);
+                    this.seekTimer = undefined;
+                    this.seek = undefined;
+                    this.seekSeed = undefined;
+                  }
+                  throw e;
+                }
+              });
               this.seekTimer = window.setTimeout(() => {
-                this.seek = undefined;
-                this.requestUpdate();
-              }, 1200);
+                this.seekTimer = undefined;
+                if (this.roomVersion === roomVersion && this.seek === position) {
+                  this.seek = undefined;
+                  this.seekSeed = undefined;
+                  this.requestUpdate();
+                }
+              }, SEEK_HOLD_MS);
             }
           },
         },
         this.seek ??
           (p.playing
-            ? this.anchoredPosition(p, Date.now())
+            ? this.anchoredPosition(p, now)
             : this.pausedPosition?.seed === p.seed
               ? this.pausedPosition.position
               : undefined),
         this.volume,
         this.audioFeatures,
+        {
+          suspended: !!this.panel,
+          kiosk: this.kiosk,
+          sleepSeconds: this.getSleepSeconds(p.room.coordinator, now),
+          quickPlay: this.quickPlay,
+        },
       )}
       ${this.fallback?.coordinator === p.room.coordinator ? html`<p class="amber">Bounce failed · Using Sonos Local Queue</p>` : nothing}
-      ${this.panel ? overlayShell(this.panel, html`${feedback}${this.overlay(p, preset)}`, this.close) : feedback}
+      ${this.feedbackRegion(!this.panel)}
+      ${this.panel ? overlayShell(this.panel, html`${this.feedbackRegion(true)}${this.overlay(p, preset)}`, this.close) : nothing}
     </ha-card>`;
   }
 }

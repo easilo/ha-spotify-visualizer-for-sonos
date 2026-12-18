@@ -1,8 +1,14 @@
 import type { VisualizerPlugin } from "../types";
+
+const gradientCache = new WeakMap<
+  CanvasRenderingContext2D,
+  { base: number; primary: string; secondary: string; grad: CanvasGradient }
+>();
+
 export const mirroredBars: VisualizerPlugin = {
   id: "mirrored_bars",
   label: "Mirrored Bars",
-  render(ctx, w, h, { bands, palette: p }) {
+  render(ctx, w, h, { bands, palette: p, preview }) {
     const base = h * 0.68,
       step = w / 64;
     ctx.strokeStyle = "#ffffff0c";
@@ -17,21 +23,33 @@ export const mirroredBars: VisualizerPlugin = {
       ctx.lineTo(w, (base * i) / 5);
     }
     ctx.stroke();
-    const grad = ctx.createLinearGradient(0, 0, 0, base);
-    grad.addColorStop(0, p.secondary);
-    grad.addColorStop(1, p.primary);
-    ctx.fillStyle = grad;
+    let cached = gradientCache.get(ctx);
+    if (
+      !cached ||
+      cached.base !== base ||
+      cached.primary !== p.primary ||
+      cached.secondary !== p.secondary
+    ) {
+      const grad = ctx.createLinearGradient(0, 0, 0, base);
+      grad.addColorStop(0, p.secondary);
+      grad.addColorStop(1, p.primary);
+      cached = { base, primary: p.primary, secondary: p.secondary, grad };
+      gradientCache.set(ctx, cached);
+    }
+    ctx.fillStyle = cached.grad;
     ctx.beginPath();
-    for (let i = 0; i < 64; i++)
+    for (let i = 0; i < 64; i++) {
+      const barH = Math.max(1, bands[i] * base);
       ctx.roundRect(
         step * (i + 0.17),
-        base - bands[i] * base,
+        base - barH,
         step * 0.66,
-        Math.max(1, bands[i] * base),
+        barH,
         step * 0.33,
       );
+    }
     ctx.shadowColor = p.glow;
-    ctx.shadowBlur = 8;
+    ctx.shadowBlur = preview ? 0 : 8;
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.globalAlpha = 0.26;

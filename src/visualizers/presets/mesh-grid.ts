@@ -14,17 +14,18 @@ export const meshGrid: VisualizerPlugin = {
         h * (0.14 + scale * (1.02 - height)),
       );
     }
+    const step = f.preview ? 2 : 1;
     ctx.strokeStyle = f.palette.primary;
-    for (let z = 0; z <= 24; z++) {
+    for (let z = 0; z <= 24; z += step) {
       ctx.beginPath();
-      for (let x = -28; x <= 28; x++) point(x, z);
+      for (let x = -28; x <= 28; x += step) point(x, z);
       ctx.stroke();
     }
     ctx.strokeStyle = f.palette.secondary;
     ctx.globalAlpha = 0.55;
-    for (let x = -28; x <= 28; x++) {
+    for (let x = -28; x <= 28; x += step) {
       ctx.beginPath();
-      for (let z = 0; z <= 24; z++) point(x, z);
+      for (let z = 0; z <= 24; z += step) point(x, z);
       ctx.stroke();
     }
   },

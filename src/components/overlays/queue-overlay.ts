@@ -28,8 +28,8 @@ export function queueOverlay(
                   </button>
                   ${
                     confirm === i + 1
-                      ? html`<section>
-                          Replace the queue with this track?
+                      ? html`<section class="confirm">
+                          <p>Replace the queue with this track?</p>
                           <button @click=${() => replace(item.uri)}>
                             Replace</button
                           ><button @click=${() => replace()}>Cancel</button>

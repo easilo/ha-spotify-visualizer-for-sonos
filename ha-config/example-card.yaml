@@ -3,6 +3,7 @@ spotifyplus_entity: media_player.spotifyplus_yourname
 bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
 # visualizer_select_entity: input_select.spotify_visualizer_style # optional
+# audio_features_lookup: true # set false on offline LANs
 default_speaker: media_player.living_room_sonos
 poll_interval_seconds: 15
 speakers:

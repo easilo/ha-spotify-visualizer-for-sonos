@@ -1,4 +1,5 @@
 {
   "name": "Spotify Sonos Card",
-  "filename": "spotify-sonos-card.js"
+  "filename": "spotify-sonos-card.js",
+  "render_readme": true
 }

@@ -8,12 +8,18 @@ import {
   extractSpotifyTrackId,
   fetchAudioFeatures,
 } from "../src/state/audio-features";
+import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
+import { read as readPref, selectPreset } from "../src/state/preferences";
 import {
   command,
   group,
+  groupAll,
   setGroupVolume,
+  setMute,
+  setSleepTimer,
   toggleGroup,
+  unjoinAll,
 } from "../src/state/sonos-service";
 import { SpotifyService } from "../src/state/spotify-service";
 const config: CardConfig = parse(
@@ -65,14 +71,41 @@ it("refreshes proxy artwork when Sonos reuses a stream URL across tracks", () =>
   expect(second.transport).toBe(a);
   expect(playback(hass, config, b, time + 1000).art).toBe(second.art);
 });
-it("validates example config and script mapping", () => {
+it("validates example config, edge cases, and script mapping", () => {
   validateConfig(config);
-  const scripts = parse(readFileSync("ha-config/scripts.yaml", "utf8"));
-  expect(scripts[config.bounce_script!.split(".")[1]].mode).toBe("queued");
+  const scriptYaml = readFileSync("ha-config/scripts.yaml", "utf8");
+  const scripts = parse(scriptYaml);
+  const script = scripts[config.bounce_script!.split(".")[1]];
+  expect(script.mode).toBe("restart");
+  expect(script.fields).toHaveProperty("sonos_entity_id");
+  expect(scriptYaml).toContain("fallback_sonos | length > 0 and not is_artist");
+  expect(scriptYaml).toContain("action: media_player.play_media");
+  expect(scriptYaml).toContain("mode: sonos_local_queue");
+  expect(scriptYaml).toContain("Verified direct Spotify Connect fallback");
+  expect(scriptYaml).toContain("Fallback playback verification failed");
+  expect(scriptYaml).toContain("error: true");
+
+  expect(() => validateConfig(null as unknown as CardConfig)).toThrow();
+  expect(() => validateConfig(undefined as unknown as CardConfig)).toThrow();
   expect(() =>
     validateConfig({ ...config, default_speaker: "missing" }),
   ).toThrow();
   expect(() => validateConfig({ ...config, speakers: [] })).toThrow();
+  expect(() =>
+    validateConfig({
+      ...config,
+      speakers: [
+        config.speakers[0]!,
+        {
+          ...config.speakers[1]!,
+          spotify_name: config.speakers[0]!.spotify_name.toLowerCase(),
+        },
+      ],
+    }),
+  ).toThrow();
+  expect(() =>
+    validateConfig({ ...config, bounce_device_name: "   " }),
+  ).toThrow();
 });
 it("seeks and joins through the coordinator, unjoins the member", async () => {
   await command(hass, b, "media_seek", { seek_position: 5 });
@@ -88,15 +121,18 @@ it("seeks and joins through the coordinator, unjoins the member", async () => {
     ["media_player", "unjoin", { entity_id: b }],
   ]);
 });
-it("scales group levels, clamps, and recovers from silence", async () => {
+it("scales group levels additively, clamps, and recovers from silence", async () => {
   await setGroupVolume(hass, b, 0.25);
   await setGroupVolume(hass, b, 1);
   hass.states[a]!.attributes.volume_level = hass.states[
     b
   ]!.attributes.volume_level = 0;
   await setGroupVolume(hass, b, 0.4);
+  hass.states[a]!.attributes.volume_level = 0;
+  hass.states[b]!.attributes.volume_level = 0.5;
+  await setGroupVolume(hass, b, 0.5);
   expect(callService.mock.calls.map((c) => c[2].volume_level)).toEqual([
-    0.125, 0.375, 0.5, 1, 0.4, 0.4,
+    0, 0.5, 0.75, 1, 0.4, 0.4, 0.25, 0.75,
   ]);
 });
 it("interpolates position, caps it, and expires paused playback", () => {
@@ -162,6 +198,7 @@ it("routes playback and transfers through the configured coordinator", async () 
       return_response: true,
       service_data: expect.objectContaining({
         target_sonos_name: "Living Room",
+        sonos_entity_id: a,
         bounce_device_name: "HA Bounce",
       }),
     }),
@@ -262,15 +299,20 @@ describe("fetchAudioFeatures", () => {
       setItem: (key: string, value: string) => {
         store.set(key, value);
       },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
     });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
         ok: true,
+        status: 200,
         json: async () => ({ content: [sampleFeatures] }),
       })
       .mockResolvedValueOnce({
         ok: true,
+        status: 200,
         json: async () => ({ content: [] }),
       });
     vi.stubGlobal("fetch", fetchMock);
@@ -287,51 +329,182 @@ describe("fetchAudioFeatures", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("returns null and caches miss on HTTP 500, empty content, and malformed fields", async () => {
+  it("negative-caches 404 and 200 empty content with a 24h TTL", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const id404 = "aaaaaaaaaaaaaaaaaaaaaa";
+    const idEmpty = "bbbbbbbbbbbbbbbbbbbbbb";
+
+    expect(await fetchAudioFeatures(id404)).toBeNull();
+    expect(await fetchAudioFeatures(id404)).toBeNull();
+    expect(await fetchAudioFeatures(idEmpty)).toBeNull();
+    expect(await fetchAudioFeatures(idEmpty)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1);
+    expect(await fetchAudioFeatures(id404)).toEqual(sampleFeatures);
+    expect(await fetchAudioFeatures(idEmpty)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not cache HTTP 500, HTTP 429, malformed payloads, or network errors", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({ ok: false, status: 500 })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ content: [] }) })
       .mockResolvedValueOnce({
         ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      })
+      .mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
         json: async () => ({
           content: [{ ...sampleFeatures, tempo: Number.NaN }],
         }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
       });
     vi.stubGlobal("fetch", fetchMock);
 
     const id500 = "aaaaaaaaaaaaaaaaaaaaaa";
-    const idEmpty = "bbbbbbbbbbbbbbbbbbbbbb";
+    const id429 = "bbbbbbbbbbbbbbbbbbbbbb";
     const idMalformed = "cccccccccccccccccccccc";
+    const idNetwork = "dddddddddddddddddddddd";
 
     expect(await fetchAudioFeatures(id500)).toBeNull();
-    expect(await fetchAudioFeatures(id500)).toBeNull();
-    expect(await fetchAudioFeatures(idEmpty)).toBeNull();
-    expect(await fetchAudioFeatures(idEmpty)).toBeNull();
+    expect(await fetchAudioFeatures(id500)).toEqual(sampleFeatures);
+
+    expect(await fetchAudioFeatures(id429)).toBeNull();
+    expect(await fetchAudioFeatures(id429)).toEqual(sampleFeatures);
+
     expect(await fetchAudioFeatures(idMalformed)).toBeNull();
-    expect(await fetchAudioFeatures(idMalformed)).toBeNull();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(await fetchAudioFeatures(idMalformed)).toEqual(sampleFeatures);
+
+    expect(await fetchAudioFeatures(idNetwork)).toBeNull();
+    expect(await fetchAudioFeatures(idNetwork)).toEqual(sampleFeatures);
+
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 
-  it("returns null cleanly on timeout", async () => {
+  it("returns null cleanly on timeout without caching the failure", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn(
-      (_url: string, init?: RequestInit) =>
-        new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener(
-            "abort",
-            () => reject(new DOMException("Aborted", "AbortError")),
-            { once: true },
-          );
-        }),
-    );
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ content: [sampleFeatures] }),
+      });
     vi.stubGlobal("fetch", fetchMock);
 
     const pending = fetchAudioFeatures(trackId);
     await vi.advanceTimersByTimeAsync(2501);
 
     expect(await pending).toBeNull();
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("deduplicates concurrent in-flight requests and handles shared aborts", async () => {
+    let resolveFetch!: (value: unknown) => void;
+    let sharedSignal: AbortSignal | undefined;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        sharedSignal = init?.signal ?? undefined;
+        return new Promise((resolve) => {
+          resolveFetch = resolve;
+        });
+      })
+      .mockImplementationOnce(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            sharedSignal = init?.signal ?? undefined;
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const c1 = new AbortController();
+    const c2 = new AbortController();
+    const p1 = fetchAudioFeatures(trackId, c1.signal);
+    const p2 = fetchAudioFeatures(trackId, c2.signal);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Aborting one caller must not abort the shared fetch for remaining callers.
+    c1.abort();
+    expect(await p1).toBeNull();
+    expect(sharedSignal?.aborted).toBe(false);
+
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    expect(await p2).toEqual(sampleFeatures);
+
+    // Aborting all callers aborts the shared fetch.
+    const otherId = "eeeeeeeeeeeeeeeeeeeeee";
+    const c3 = new AbortController();
+    const c4 = new AbortController();
+    const p3 = fetchAudioFeatures(otherId, c3.signal);
+    const p4 = fetchAudioFeatures(otherId, c4.signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    c3.abort();
+    expect(sharedSignal?.aborted).toBe(false);
+    c4.abort();
+    expect(sharedSignal?.aborted).toBe(true);
+    expect(await p3).toBeNull();
+    expect(await p4).toBeNull();
   });
 
   it("returns null without caching when caller AbortSignal aborts an in-flight request", async () => {
@@ -437,4 +610,214 @@ it("prefers fresher SpotifyPlus position for the same track when Sonos has not u
     time - 1000,
   ).toISOString();
   expect(playback(hass, config, b, time).position).toBe(41);
+});
+
+it("treats protocol-relative URLs as cross-origin and relative/data/blob URLs as same-origin", () => {
+  expect(isCrossOrigin("//cdn.example.com/cover.jpg")).toBe(true);
+  expect(isCrossOrigin("https://i.scdn.co/image/abc")).toBe(true);
+  expect(isCrossOrigin("/api/media_player_proxy/media_player.den")).toBe(false);
+  expect(isCrossOrigin("data:image/png;base64,AAAA")).toBe(false);
+  expect(isCrossOrigin("blob:https://example.com/123")).toBe(false);
+});
+
+it("persists preset to localStorage even when input_select.select_option fails", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+  });
+  try {
+    callService.mockRejectedValueOnce(new Error("service unavailable"));
+    await expect(
+      selectPreset(hass, "mesh_grid", "input_select.visualizer_preset"),
+    ).rejects.toThrow("service unavailable");
+    expect(readPref("preset")).toBe("mesh_grid");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("handles mixed/unavailable group mute state and coordinator service payloads", async () => {
+  // Ignore unavailable/unknown members when computing group mute state.
+  hass.states[a]!.attributes.is_volume_muted = true;
+  hass.states[b]!.state = "unavailable";
+  expect(group(hass, a).muted).toBe(true);
+
+  hass.states[a]!.state = "unknown";
+  expect(group(hass, a).muted).toBe(false);
+
+  // Restore active states and add an extra available + offline speaker.
+  hass.states[a]!.state = "playing";
+  hass.states[b]!.state = "playing";
+  hass.states["media_player.kitchen"] = {
+    state: "idle",
+    attributes: { volume_level: 0.3 },
+  };
+  hass.states["media_player.offline"] = {
+    state: "unavailable",
+    attributes: {},
+  };
+
+  // Solo unjoin is a no-op.
+  hass.states["media_player.kitchen"]!.attributes.group_members = [
+    "media_player.kitchen",
+  ];
+  await toggleGroup(hass, "media_player.kitchen", "media_player.kitchen");
+  expect(callService).not.toHaveBeenCalled();
+
+  // setMute filters out unavailable speakers and skips empty lists.
+  await setMute(hass, ["media_player.offline"], true);
+  expect(callService).not.toHaveBeenCalled();
+  await setMute(hass, [a, b, "media_player.offline"], true);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "volume_mute", {
+    entity_id: [a, b],
+    is_volume_muted: true,
+  });
+
+  // groupAll joins only available speakers not yet in the group via coordinator.
+  await groupAll(hass, b, [
+    a,
+    b,
+    "media_player.kitchen",
+    "media_player.offline",
+  ]);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "join", {
+    entity_id: a,
+    group_members: ["media_player.kitchen"],
+  });
+
+  // unjoinAll unjoins non-coordinator members.
+  await unjoinAll(hass, b);
+  expect(callService).toHaveBeenLastCalledWith("media_player", "unjoin", {
+    entity_id: b,
+  });
+
+  // setSleepTimer routes to coordinator for both set and clear.
+  await setSleepTimer(hass, b, 900);
+  expect(callService).toHaveBeenLastCalledWith("sonos", "set_sleep_timer", {
+    entity_id: a,
+    sleep_time: 900,
+  });
+  await setSleepTimer(hass, b, null);
+  expect(callService).toHaveBeenLastCalledWith("sonos", "clear_sleep_timer", {
+    entity_id: a,
+  });
+});
+
+it("normalizes sameTrack Unicode titles, blocks empty-title leaks, guards x-rincon-queue, and preserves duration === 0 position", () => {
+  const remoteId = "2222222222222222222222";
+  hass.states[a]!.attributes.media_content_id = "x-rincon-queue:RINCON_123#0";
+  hass.states[a]!.attributes.media_title = "Don\u2019t Stop";
+  hass.states[config.spotifyplus_entity]!.attributes = {
+    source: "Living Room",
+    media_title: "don't stop",
+    media_artist: "Fleetwood Mac",
+    media_album_name: "Rumours",
+    media_duration: 193,
+    media_content_id: `spotify:track:${remoteId}`,
+    entity_picture: "/api/media_player_proxy/sp",
+  };
+  const matched = playback(hass, config, b, time);
+  expect(matched.mode).toBe("spotify_connect");
+  expect(matched.needsMetadataRefresh).toBe(false);
+  expect(matched.trackId).toBe(remoteId);
+  expect(matched.subtitle).toBe("Fleetwood Mac · Rumours");
+
+  // Different title flags needsMetadataRefresh and blocks remote metadata leak.
+  hass.states[a]!.attributes.media_title = "Next Song";
+  const stale = playback(hass, config, b, time);
+  expect(stale.mode).toBe("spotify_connect");
+  expect(stale.needsMetadataRefresh).toBe(true);
+  expect(stale.trackId).toBeUndefined();
+  expect(stale.subtitle).toBe("");
+
+  // Empty Sonos title must not match or leak stale SpotifyPlus metadata.
+  hass.states[a]!.attributes.media_title = "   ";
+  delete hass.states[a]!.attributes.media_duration;
+  const emptyTitle = playback(hass, config, b, time);
+  expect(emptyTitle.title).toBe("Sonos");
+  expect(emptyTitle.needsMetadataRefresh).toBe(false);
+  expect(emptyTitle.trackId).toBeUndefined();
+  expect(emptyTitle.subtitle).toBe("");
+  expect(emptyTitle.duration).toBe(0);
+  expect(emptyTitle.art).toBeUndefined();
+
+  // Paused SpotifyPlus must not hijack non-Spotify x-rincon-queue playback.
+  hass.states[a]!.attributes.media_title = "Local Library Track";
+  hass.states[config.spotifyplus_entity]!.state = "paused";
+  expect(playback(hass, config, b, time).mode).toBe("sonos_other");
+
+  // duration === 0 does not clamp interpolated position to 0.
+  hass.states[a]!.attributes.media_duration = 0;
+  hass.states[a]!.attributes.media_position = 12;
+  hass.states[a]!.attributes.media_position_updated_at = new Date(
+    time - 5000,
+  ).toISOString();
+  expect(playback(hass, config, b, time).position).toBe(17);
+});
+
+it("guards blank search and fetches favorites and deduplicated recent tracks", async () => {
+  const api = new SpotifyService(hass, config);
+  expect(await api.search("tracks", "   ")).toEqual([]);
+  expect(callWS).not.toHaveBeenCalled();
+
+  callWS.mockResolvedValueOnce({
+    response: {
+      result: {
+        items: [
+          {
+            uri: "spotify:playlist:1",
+            name: "Chill Mix",
+            owner: { display_name: "Hiki" },
+            images: [{ url: "https://img/1.jpg" }],
+          },
+          { uri: "", name: "Invalid" },
+        ],
+      },
+    },
+  });
+  expect(await api.favorites(5)).toEqual([
+    {
+      uri: "spotify:playlist:1",
+      name: "Chill Mix",
+      subtitle: "Hiki",
+      image: "https://img/1.jpg",
+    },
+  ]);
+  expect(callWS).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      domain: "spotifyplus",
+      service: "get_playlist_favorites",
+      return_response: true,
+      service_data: { entity_id: config.spotifyplus_entity, limit: 5 },
+    }),
+  );
+
+  callWS.mockRejectedValueOnce(new Error("ws down"));
+  expect(await api.favorites()).toEqual([]);
+
+  const trackA = fixtures.search_tracks.result.items[0];
+  callWS.mockResolvedValueOnce({
+    response: {
+      result: {
+        items: [{ track: trackA }, { track: trackA }, { track: null }],
+      },
+    },
+  });
+  expect(await api.recent(5)).toMatchObject([
+    { uri: trackA.uri, name: trackA.name, subtitle: "Daft Punk" },
+  ]);
+  expect(callWS).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      domain: "spotifyplus",
+      service: "get_player_recent_tracks",
+      return_response: true,
+      service_data: { entity_id: config.spotifyplus_entity, limit: 5 },
+    }),
+  );
+
+  callWS.mockRejectedValueOnce(new Error("ws down"));
+  expect(await api.recent()).toEqual([]);
 });
