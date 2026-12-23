@@ -25,15 +25,24 @@ import {
 } from "./state/sonos-service";
 import { SpotifyService } from "./state/spotify-service";
 import {
+  clearBeatOffset,
   presetId,
+  readBeatOffset,
   readRecentPlaylists,
   readSleepEnds,
   recordRecentPlaylist,
+  saveBeatOffset,
   saveSleepEnds,
   selectPreset,
   selectTheme,
   themeId,
 } from "./state/preferences";
+import {
+  computeBeatOffsetFromTaps,
+  normalizeBeatOffset,
+  nudgeBeatOffset,
+  resolveTrackBpm,
+} from "./visualizers/beat-sync";
 import { ensureDarkTechnicalFonts } from "./themes/fonts";
 import { KioskController } from "./controllers/kiosk-controller";
 import { MediaEnrichmentController } from "./controllers/media-enrichment-controller";
@@ -58,6 +67,8 @@ const QUICK_PLAY_PLAYLIST_LIMIT = 8;
 const QUICK_PLAY_TTL_MS = 5 * 60 * 1000;
 const BUSY_DELAY_MS = 350;
 const ERROR_AUTO_DISMISS_MS = 8000;
+const BEAT_TAP_TIMEOUT_MS = 4000;
+const BEAT_TAP_WINDOW = 8;
 
 export class SpotifySonosCard extends LitElement {
   static styles = styles;
@@ -110,6 +121,9 @@ export class SpotifySonosCard extends LitElement {
   private themeOverride?: ThemeId;
   private lastThemeHelperEntity?: Entity;
   private activeTheme: ThemeId = "album";
+  private beatTapTrack?: string;
+  private beatTapPositions: number[] = [];
+  private lastBeatTapAt = 0;
   private kiosk = new KioskController(this, () => {
     if (this.panel) this.close();
     this.menuOpen = false;
@@ -182,6 +196,7 @@ export class SpotifySonosCard extends LitElement {
     this.lastThemeHelperEntity = undefined;
     this.metadataRefresh.clear();
     this.pendingMetadataTitle = undefined;
+    this.resetBeatTaps();
     this.resetTimeline();
     this.requestUpdate();
   }
@@ -754,6 +769,7 @@ export class SpotifySonosCard extends LitElement {
       this.snapshot = undefined;
       this.metadataRefresh.clear();
       this.pendingMetadataTitle = undefined;
+      this.resetBeatTaps();
       this.resetTimeline();
       this.close();
     });
@@ -823,6 +839,89 @@ export class SpotifySonosCard extends LitElement {
     const muted =
       current.muted || (this.volume !== undefined && this.volume <= 0);
     return this.run(null, () => setMute(this.hass, current.room.ids, !muted));
+  };
+
+  private resetBeatTaps() {
+    this.beatTapTrack = undefined;
+    this.beatTapPositions = [];
+    this.lastBeatTapAt = 0;
+  }
+
+  private beatTrackKey(p: Playback): string | undefined {
+    if (p.mode === "idle") return undefined;
+    if (p.trackId) return p.trackId;
+    return p.seed.replace(/\|/g, "").trim() ? p.seed : undefined;
+  }
+
+  private currentPosition(p: Playback, now: number): number {
+    return (
+      this.seek ??
+      (p.playing
+        ? this.anchoredPosition(p, now)
+        : this.pausedPosition?.seed === p.seed
+          ? this.pausedPosition.position
+          : undefined) ??
+      p.position
+    );
+  }
+
+  private tapBeatSync = () => {
+    if (!this.hass || !this.config) return;
+    const now = Date.now();
+    const p = this.computeState(now);
+    const key = this.beatTrackKey(p);
+    if (!key || !p.playing) return;
+    if (
+      this.beatTapTrack !== key ||
+      (this.lastBeatTapAt > 0 && now - this.lastBeatTapAt > BEAT_TAP_TIMEOUT_MS)
+    ) {
+      this.beatTapTrack = key;
+      this.beatTapPositions = [];
+    }
+    this.lastBeatTapAt = now;
+    this.beatTapPositions = [
+      ...this.beatTapPositions.slice(-(BEAT_TAP_WINDOW - 1)),
+      this.currentPosition(p, now),
+    ];
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    const offset = computeBeatOffsetFromTaps(this.beatTapPositions, bpm);
+    if (offset !== null) {
+      saveBeatOffset(key, offset);
+    }
+    this.requestUpdate();
+  };
+
+  private nudgeBeatSync = (deltaSeconds: number) => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    if (!key) return;
+    this.resetBeatTaps();
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    const next = nudgeBeatOffset(readBeatOffset(key), deltaSeconds, bpm);
+    saveBeatOffset(key, next);
+    this.requestUpdate();
+  };
+
+  private setBeatSyncOffset = (offsetSeconds: number) => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    if (!key) return;
+    this.resetBeatTaps();
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    const next = normalizeBeatOffset(offsetSeconds, bpm);
+    saveBeatOffset(key, next);
+    this.requestUpdate();
+  };
+
+  private resetBeatSync = () => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    this.resetBeatTaps();
+    if (key) clearBeatOffset(key);
+    this.requestUpdate();
   };
 
   private resolveTheme(): ThemeId {
@@ -903,7 +1002,14 @@ export class SpotifySonosCard extends LitElement {
             ),
           () => this.run("group", () => unjoinAll(this.hass, this.target)),
         );
-      case "appearance":
+      case "appearance": {
+        const beatKey = this.beatTrackKey(p);
+        const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+        const offsetSeconds = beatKey ? readBeatOffset(beatKey) : 0;
+        const tapCount =
+          beatKey && this.beatTapTrack === beatKey
+            ? this.beatTapPositions.length
+            : 0;
         return appearanceOverlay(
           theme,
           preset,
@@ -932,7 +1038,19 @@ export class SpotifySonosCard extends LitElement {
               false,
             );
           },
+          {
+            enabled: !!beatKey,
+            playing: p.playing,
+            bpm,
+            offsetSeconds,
+            tapCount,
+            onTap: this.tapBeatSync,
+            onNudge: this.nudgeBeatSync,
+            onSetOffset: this.setBeatSyncOffset,
+            onReset: this.resetBeatSync,
+          },
         );
+      }
       case "sleep":
         return sleepOverlay(
           this.setSleep,
@@ -996,6 +1114,9 @@ export class SpotifySonosCard extends LitElement {
     }
     this.reconcilePendingInputs(p);
     this.media.update(p, this.config.audio_features_lookup !== false);
+    if (this.beatTapTrack && this.beatTapTrack !== this.beatTrackKey(p)) {
+      this.resetBeatTaps();
+    }
     this.updateTimeline(p);
     void this.maybeRefreshMetadata(p, now);
     if (p.mode === "idle" && !p.unavailable) this.ensureQuickPlay();
@@ -1125,6 +1246,8 @@ export class SpotifySonosCard extends LitElement {
     const p = this.snapshot ?? this.computeState(now);
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
     const theme = this.activeTheme;
+    const beatKey = this.beatTrackKey(p);
+    const beatOffset = beatKey ? readBeatOffset(beatKey) : 0;
     return html`<ha-card
       data-theme=${theme}
       class=${this.kiosk.active ? "kiosk" : nothing}
@@ -1203,6 +1326,7 @@ export class SpotifySonosCard extends LitElement {
           sleepSeconds: this.getSleepSeconds(p.room.coordinator, now),
           quickPlay: this.quickPlay,
           theme,
+          beatOffset,
         },
       )}
       <div class="toast-stack">

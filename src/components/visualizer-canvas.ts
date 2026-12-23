@@ -26,6 +26,7 @@ export class VisualizerCanvas extends LitElement {
     volume: { attribute: false },
     muted: { attribute: false },
     position: { attribute: false },
+    beatOffset: { attribute: false },
     features: { attribute: false },
     palette: { attribute: false },
     theme: { attribute: false },
@@ -39,6 +40,7 @@ export class VisualizerCanvas extends LitElement {
   declare volume: number;
   declare muted: boolean;
   declare position: number | undefined;
+  declare beatOffset: number;
   declare features: TrackAudioFeatures | null;
   declare palette: VisualizerPalette;
   declare theme: ThemeId;
@@ -67,6 +69,7 @@ export class VisualizerCanvas extends LitElement {
     this.volume = 0.5;
     this.muted = false;
     this.position = undefined;
+    this.beatOffset = 0;
     this.features = null;
     this.palette = neutral;
     this.theme = "album";
@@ -92,6 +95,7 @@ export class VisualizerCanvas extends LitElement {
       changed.has("suspended") ||
       changed.has("preset") ||
       changed.has("seed") ||
+      changed.has("beatOffset") ||
       changed.has("features") ||
       changed.has("palette") ||
       changed.has("theme") ||
@@ -290,6 +294,7 @@ export class VisualizerCanvas extends LitElement {
         features: this.features,
         muted: this.muted,
         position: this.position,
+        beatOffset: this.beatOffset,
         preview: this.preview,
         background: this.background,
       },

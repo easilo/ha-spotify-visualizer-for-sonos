@@ -11,7 +11,10 @@ import {
 import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
+  clearBeatOffset,
   read as readPref,
+  readBeatOffset,
+  saveBeatOffset,
   selectPreset,
   selectTheme,
   themeId,
@@ -989,4 +992,52 @@ it("resolves visualizer palette for album vs dark-technical themes", () => {
   expect(darkTech.primary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.secondary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.glow).toContain("0.22");
+});
+
+it("persists, updates, clears, and bounds per-track beat offsets in localStorage", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(readBeatOffset(undefined)).toBe(0);
+
+    saveBeatOffset("trackA", 0.1234);
+    saveBeatOffset("trackB", -0.085);
+    expect(readBeatOffset("trackA")).toBe(0.123);
+    expect(readBeatOffset("trackB")).toBe(-0.085);
+
+    // Saving ~0 prunes the track entry cleanly
+    saveBeatOffset("trackA", 0);
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      trackB: -0.085,
+    });
+
+    // Clearing removes the entry
+    clearBeatOffset("trackB");
+    expect(readBeatOffset("trackB")).toBe(0);
+
+    // Handles malformed storage gracefully
+    storage.set("spotify-sonos-card:beat-offsets", "{bad json");
+    expect(readBeatOffset("trackA")).toBe(0);
+    storage.set("spotify-sonos-card:beat-offsets", JSON.stringify(["array"]));
+    expect(readBeatOffset("trackA")).toBe(0);
+
+    // Bounds stored entries to max 200 (evicts oldest)
+    storage.clear();
+    for (let i = 0; i < 205; i++) {
+      saveBeatOffset(`track-${i}`, 0.05);
+    }
+    expect(readBeatOffset("track-0")).toBe(0);
+    expect(readBeatOffset("track-4")).toBe(0);
+    expect(readBeatOffset("track-5")).toBe(0.05);
+    expect(readBeatOffset("track-204")).toBe(0.05);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

@@ -1509,6 +1509,81 @@ export const styles = css`
     height: 85px;
     margin-bottom: 8px;
   }
+  .beat-sync {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--sc-radius-panel);
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--sc-border-hairline);
+  }
+  .beat-sync-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .beat-tap {
+    flex: 1 1 140px;
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: var(--sc-radius-control);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .beat-readout {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 78px;
+    font-family: var(--sc-font-mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+  }
+  .beat-readout strong {
+    font-size: 13px;
+    color: var(--sc-text-strong);
+  }
+  .beat-readout small {
+    font-size: 10.5px;
+    color: var(--sc-text-dim);
+  }
+  .beat-reset {
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: var(--sc-radius-control);
+    font-size: 12px;
+  }
+  .beat-nudge {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .beat-nudge button {
+    flex: none;
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: var(--sc-radius-control);
+    font-family: var(--sc-font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+  }
+  .beat-nudge input[type="range"] {
+    flex: 1;
+    min-width: 0;
+  }
+  :host([data-theme="dark-technical"]) .beat-sync {
+    background: rgba(10, 14, 19, 0.72);
+    border-color: var(--sc-border);
+  }
+  :host([data-theme="dark-technical"]) .beat-tap,
+  :host([data-theme="dark-technical"]) .beat-reset {
+    font-family: var(--sc-font-mono);
+    font-size: 11.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
   /* Keep comfortable non-overlapping 44px touch targets on coarse pointers */
   @media (pointer: coarse) {
     .actions {

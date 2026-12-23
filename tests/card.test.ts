@@ -1488,3 +1488,159 @@ it("applies default album theme, respects YAML theme, and switches live via Appe
   await card.updateComplete;
   expect(card.dataset.theme).toBe("album");
 });
+
+it("supports tap-to-sync, fine nudge, and per-track beat offset persistence in Appearance overlay", async () => {
+  const trackA = "4cOdK2wGLETKBW3PvgPWqT";
+  const trackB = "1111111111111111111111";
+  const baseTime = Date.parse("2026-01-01T00:00:00Z");
+  vi.setSystemTime(baseTime);
+
+  // Use deterministic 120 BPM audio features via fetch mock
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        content: [
+          {
+            tempo: 120,
+            energy: 0.8,
+            danceability: 0.8,
+            loudness: -6,
+            acousticness: 0.1,
+            speechiness: 0.03,
+          },
+        ],
+      }),
+    }),
+  );
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: `spotify:track:${trackA}`,
+          media_title: "Song A",
+          media_duration: 180,
+          media_position: 10.0,
+          media_position_updated_at: new Date(baseTime).toISOString(),
+          volume_level: 0.5,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Song A" },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+
+  button("Appearance").click();
+  await card.updateComplete;
+
+  const tapBtn = () => root.querySelector<HTMLButtonElement>(".beat-tap")!;
+  const nudgeLater = () => button("Nudge beat later");
+  const nudgeEarlier = () => button("Nudge beat earlier");
+  const resetBtn = () => button("Reset beat offset");
+  const readout = () => root.querySelector(".beat-readout strong")!.textContent!;
+
+  expect(readout()).toBe("0 ms");
+  expect(resetBtn().disabled).toBe(true);
+
+  // Tap twice on the beat: at +120ms and +620ms (120 BPM => period 500ms => offset +120 ms)
+  vi.setSystemTime(baseTime + 120);
+  tapBtn().click();
+  await card.updateComplete;
+  expect(readout()).toBe("+120 ms");
+  expect(tapBtn().textContent).toContain("(1)");
+
+  vi.setSystemTime(baseTime + 620);
+  tapBtn().click();
+  await card.updateComplete;
+  expect(readout()).toBe("+120 ms");
+  expect(tapBtn().textContent).toContain("(2)");
+  expect(resetBtn().disabled).toBe(false);
+
+  // Canvas receives the computed beatOffset
+  expect(
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      beatOffset: number;
+    }).beatOffset,
+  ).toBeCloseTo(0.12, 3);
+
+  // Fine nudge +25 ms => +145 ms, -25 ms => +120 ms
+  nudgeLater().click();
+  await card.updateComplete;
+  expect(readout()).toBe("+145 ms");
+  nudgeEarlier().click();
+  await card.updateComplete;
+  expect(readout()).toBe("+120 ms");
+
+  // Fine slider input updates offset directly
+  const slider = root.querySelector<HTMLInputElement>('[aria-label="Beat offset"]')!;
+  slider.value = "-40";
+  slider.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+  expect(readout()).toBe("-40 ms");
+
+  // Switching to Track B starts at 0 ms; switching back to Track A restores -40 ms
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          ...hass.states[id]!.attributes,
+          media_content_id: `spotify:track:${trackB}`,
+          media_title: "Song B",
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Song B" },
+      },
+    },
+  };
+  card.hass = hass;
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(readout()).toBe("0 ms");
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          ...hass.states[id]!.attributes,
+          media_content_id: `spotify:track:${trackA}`,
+          media_title: "Song A",
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Song A" },
+      },
+    },
+  };
+  card.hass = hass;
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(readout()).toBe("-40 ms");
+
+  // Reset clears offset back to 0 ms
+  resetBtn().click();
+  await card.updateComplete;
+  expect(readout()).toBe("0 ms");
+  expect(resetBtn().disabled).toBe(true);
+});

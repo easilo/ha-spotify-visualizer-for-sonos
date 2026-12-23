@@ -157,3 +157,60 @@ export function saveSleepEnds(ends: Map<string, number>, now = Date.now()) {
   }
   save(SLEEP_ENDS_KEY, JSON.stringify(active));
 }
+
+const BEAT_OFFSETS_KEY = "beat-offsets";
+const MAX_BEAT_OFFSETS = 200;
+const ZERO_OFFSET_EPSILON = 0.0005;
+
+function readBeatOffsetMap(): Record<string, number> {
+  const raw = read(BEAT_OFFSETS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, number> = {};
+    for (const [id, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (id && typeof val === "number" && Number.isFinite(val)) {
+        out[id] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeBeatOffsetMap(map: Record<string, number>) {
+  const entries = Object.entries(map);
+  const trimmed =
+    entries.length > MAX_BEAT_OFFSETS
+      ? Object.fromEntries(entries.slice(entries.length - MAX_BEAT_OFFSETS))
+      : map;
+  save(BEAT_OFFSETS_KEY, JSON.stringify(trimmed));
+}
+
+export function readBeatOffset(trackId?: string): number {
+  if (!trackId) return 0;
+  const val = readBeatOffsetMap()[trackId];
+  return typeof val === "number" && Number.isFinite(val) ? val : 0;
+}
+
+export function saveBeatOffset(trackId: string, offsetSeconds: number) {
+  if (!trackId || !Number.isFinite(offsetSeconds)) return;
+  const map = readBeatOffsetMap();
+  delete map[trackId];
+  if (Math.abs(offsetSeconds) >= ZERO_OFFSET_EPSILON) {
+    map[trackId] = Math.round(offsetSeconds * 1000) / 1000;
+  }
+  writeBeatOffsetMap(map);
+}
+
+export function clearBeatOffset(trackId: string) {
+  if (!trackId) return;
+  const map = readBeatOffsetMap();
+  if (!(trackId in map)) return;
+  delete map[trackId];
+  writeBeatOffsetMap(map);
+}
