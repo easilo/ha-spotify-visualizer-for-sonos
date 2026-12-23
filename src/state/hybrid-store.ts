@@ -103,6 +103,16 @@ export function playback(
           sameTrack ? metadata?.sp_track_uri_origin : undefined,
           sameTrack ? metadata?.media_content_id : undefined,
         );
+  const trimmedContent = content.trim();
+  const isQueuePointer = /^x-rincon-queue:/i.test(trimmedContent);
+  const fallbackTrackKey =
+    mode === "idle"
+      ? undefined
+      : trimmedContent && !isQueuePointer
+        ? trimmedContent
+        : sonosTitle
+          ? `${trimmedContent}|${sonosTitle}`
+          : undefined;
   const art =
     attrs.entity_picture ||
     (sameTrack
@@ -139,6 +149,7 @@ export function playback(
     muted: room.muted,
     unavailable,
     trackId,
+    fallbackTrackKey,
     duration,
     position,
     rawPosition,

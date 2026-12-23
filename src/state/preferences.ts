@@ -259,3 +259,119 @@ export function clearBeatOffset(trackId: string) {
   delete map[trackId];
   writeBeatOffsetMap(map);
 }
+
+export function migrateBeatOffset(fromKey: string, toKey: string) {
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  const map = readBeatOffsetMap();
+  if (!(fromKey in map)) return;
+  const value = map[fromKey]!;
+  delete map[fromKey];
+  delete map[toKey];
+  if (Math.abs(value) >= ZERO_OFFSET_EPSILON) {
+    map[toKey] = Math.round(value * 1000) / 1000;
+  }
+  writeBeatOffsetMap(map);
+}
+
+const AUTO_ROTATE_CLAIM_KEY = "auto-rotate-claim";
+
+interface AutoRotateClaim {
+  coordinator: string;
+  trackId?: string;
+  fallbackKey?: string;
+  preset: string;
+}
+
+function readAutoRotateClaims(): Record<string, AutoRotateClaim> {
+  const raw = read(AUTO_ROTATE_CLAIM_KEY);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, AutoRotateClaim>;
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
+
+function claimMatchesTrack(
+  existing: AutoRotateClaim | undefined,
+  coordinator: string,
+  track: { trackId?: string; fallbackKey?: string },
+): boolean {
+  if (!existing || existing.coordinator !== coordinator) return false;
+  if (existing.trackId && track.trackId) {
+    return existing.trackId === track.trackId;
+  }
+  return Boolean(
+    existing.fallbackKey &&
+      track.fallbackKey &&
+      existing.fallbackKey === track.fallbackKey,
+  );
+}
+
+export function upgradeAutoRotateClaim(
+  scope: string,
+  coordinator: string,
+  track: { trackId?: string; fallbackKey?: string },
+) {
+  const map = readAutoRotateClaims();
+  const existing = map[scope];
+  if (!claimMatchesTrack(existing, coordinator, track) || !existing) return;
+  const nextTrackId = existing.trackId ?? track.trackId;
+  const nextFallback = existing.fallbackKey ?? track.fallbackKey;
+  if (
+    nextTrackId === existing.trackId &&
+    nextFallback === existing.fallbackKey
+  ) {
+    return;
+  }
+  map[scope] = {
+    ...existing,
+    trackId: nextTrackId,
+    fallbackKey: nextFallback,
+  };
+  save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
+}
+
+export function claimAutoRotate(
+  scope: string,
+  coordinator: string,
+  track: { trackId?: string; fallbackKey?: string },
+  computeNext: () => string,
+): { claimed: boolean; preset: string } {
+  const map = readAutoRotateClaims();
+  const existing = map[scope];
+  if (
+    claimMatchesTrack(existing, coordinator, track) &&
+    existing &&
+    typeof existing.preset === "string" &&
+    presets.some((p) => p.id === existing.preset)
+  ) {
+    const nextTrackId = existing.trackId ?? track.trackId;
+    const nextFallback = existing.fallbackKey ?? track.fallbackKey;
+    if (
+      nextTrackId !== existing.trackId ||
+      nextFallback !== existing.fallbackKey
+    ) {
+      map[scope] = {
+        ...existing,
+        trackId: nextTrackId,
+        fallbackKey: nextFallback,
+      };
+      save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
+    }
+    return { claimed: false, preset: existing.preset };
+  }
+  const preset = computeNext();
+  map[scope] = {
+    coordinator,
+    trackId: track.trackId,
+    fallbackKey: track.fallbackKey,
+    preset,
+  };
+  save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
+  return { claimed: true, preset };
+}

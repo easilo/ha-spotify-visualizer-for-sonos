@@ -92,6 +92,25 @@ export function computeBeatOffsetFromTaps(
   return roundMs(normalizeBeatOffset(offsetSeconds, bpm));
 }
 
+export const BEAT_SLIDER_STEP_MS = 5;
+
+export function beatSliderBoundsMs(
+  bpm: number,
+  stepMs = BEAT_SLIDER_STEP_MS,
+): { min: number; max: number; step: number } {
+  const safeBpm = Number.isFinite(bpm) ? clamp(bpm, MIN_BPM, MAX_BPM) : 120;
+  const safeStep =
+    Number.isFinite(stepMs) && stepMs >= 1 ? Math.round(stepMs) : BEAT_SLIDER_STEP_MS;
+  const exactHalfMs = 30000 / safeBpm;
+  // Keep bounds strictly inside (-halfPeriod, +halfPeriod) and an exact multiple
+  // of step so 0 ms is always reachable and dragging to +max never wraps.
+  const bound = Math.max(
+    safeStep,
+    Math.floor((exactHalfMs - 1) / safeStep) * safeStep,
+  );
+  return { min: -bound, max: bound, step: safeStep };
+}
+
 export function formatBeatOffsetMs(offsetSeconds: number): string {
   const ms = Number.isFinite(offsetSeconds) ? Math.round(offsetSeconds * 1000) : 0;
   if (ms === 0) return "0 ms";

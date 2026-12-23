@@ -25,8 +25,10 @@ import {
 } from "./state/sonos-service";
 import { SpotifyService } from "./state/spotify-service";
 import {
+  claimAutoRotate,
   clearBeatOffset,
   clearRoomTheme,
+  migrateBeatOffset,
   presetId,
   readBeatOffset,
   readRecentPlaylists,
@@ -39,6 +41,7 @@ import {
   selectPreset,
   selectTheme,
   themeId,
+  upgradeAutoRotateClaim,
 } from "./state/preferences";
 import { nextPresetId } from "./visualizers/registry";
 import {
@@ -73,6 +76,22 @@ const BUSY_DELAY_MS = 350;
 const ERROR_AUTO_DISMISS_MS = 8000;
 const BEAT_TAP_TIMEOUT_MS = 4000;
 const BEAT_TAP_WINDOW = 8;
+
+interface TrackIdentity {
+  trackId?: string;
+  fallbackKey?: string;
+}
+
+function isSameTrackIdentity(
+  prev: TrackIdentity | undefined,
+  curr: TrackIdentity,
+): boolean {
+  if (!prev) return false;
+  if (prev.trackId && curr.trackId) return prev.trackId === curr.trackId;
+  return Boolean(
+    prev.fallbackKey && curr.fallbackKey && prev.fallbackKey === curr.fallbackKey,
+  );
+}
 
 export class SpotifySonosCard extends LitElement {
   static styles = styles;
@@ -128,9 +147,11 @@ export class SpotifySonosCard extends LitElement {
   private roomThemeMode = false;
   private presetOverride?: string;
   private lastPresetHelperEntity?: Entity;
-  private lastAutoRotateSeed?: string;
+  private lastAutoRotateTrack?: TrackIdentity;
+  private activeTrack?: TrackIdentity;
   private beatTapTrack?: string;
   private beatTapPositions: number[] = [];
+  private beatTapBpm?: number;
   private lastBeatTapAt = 0;
   private kiosk = new KioskController(this, () => {
     if (this.panel) this.close();
@@ -205,7 +226,8 @@ export class SpotifySonosCard extends LitElement {
     this.roomThemeMode = false;
     this.presetOverride = undefined;
     this.lastPresetHelperEntity = undefined;
-    this.lastAutoRotateSeed = undefined;
+    this.lastAutoRotateTrack = undefined;
+    this.activeTrack = undefined;
     this.metadataRefresh.clear();
     this.pendingMetadataTitle = undefined;
     this.resetBeatTaps();
@@ -781,7 +803,8 @@ export class SpotifySonosCard extends LitElement {
       this.snapshot = undefined;
       this.themeOverride = undefined;
       this.roomThemeMode = false;
-      this.lastAutoRotateSeed = undefined;
+      this.lastAutoRotateTrack = undefined;
+      this.activeTrack = undefined;
       this.metadataRefresh.clear();
       this.pendingMetadataTitle = undefined;
       this.resetBeatTaps();
@@ -859,13 +882,66 @@ export class SpotifySonosCard extends LitElement {
   private resetBeatTaps() {
     this.beatTapTrack = undefined;
     this.beatTapPositions = [];
+    this.beatTapBpm = undefined;
     this.lastBeatTapAt = 0;
   }
 
   private beatTrackKey(p: Playback): string | undefined {
     if (p.mode === "idle") return undefined;
     if (p.trackId) return p.trackId;
-    return p.seed.replace(/\|/g, "").trim() ? p.seed : undefined;
+    if (
+      this.activeTrack?.trackId &&
+      p.fallbackTrackKey &&
+      this.activeTrack.fallbackKey === p.fallbackTrackKey
+    ) {
+      return this.activeTrack.trackId;
+    }
+    return p.fallbackTrackKey;
+  }
+
+  private syncBeatTrack(p: Playback) {
+    if (p.mode === "idle" || (!p.trackId && !p.fallbackTrackKey)) {
+      this.activeTrack = undefined;
+      this.resetBeatTaps();
+      return;
+    }
+    const curr: TrackIdentity = {
+      trackId: p.trackId,
+      fallbackKey: p.fallbackTrackKey,
+    };
+    if (isSameTrackIdentity(this.activeTrack, curr)) {
+      const prev = this.activeTrack!;
+      if (!prev.trackId && curr.trackId && prev.fallbackKey) {
+        migrateBeatOffset(prev.fallbackKey, curr.trackId);
+        if (this.beatTapTrack === prev.fallbackKey) {
+          this.beatTapTrack = curr.trackId;
+        }
+      }
+      this.activeTrack = {
+        trackId: curr.trackId ?? prev.trackId,
+        fallbackKey: curr.fallbackKey ?? prev.fallbackKey,
+      };
+    } else {
+      this.activeTrack = curr;
+      this.resetBeatTaps();
+    }
+
+    const key = this.beatTrackKey(p);
+    if (
+      key &&
+      this.beatTapTrack === key &&
+      this.beatTapPositions.length > 0 &&
+      this.beatTapBpm !== undefined
+    ) {
+      const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+      if (Math.abs(bpm - this.beatTapBpm) > 1e-6) {
+        this.beatTapBpm = bpm;
+        const recomputed = computeBeatOffsetFromTaps(this.beatTapPositions, bpm);
+        if (recomputed !== null) {
+          saveBeatOffset(key, recomputed);
+        }
+      }
+    }
   }
 
   private currentPosition(p: Playback, now: number): number {
@@ -899,6 +975,7 @@ export class SpotifySonosCard extends LitElement {
       this.currentPosition(p, now),
     ];
     const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    this.beatTapBpm = bpm;
     const offset = computeBeatOffsetFromTaps(this.beatTapPositions, bpm);
     if (offset !== null) {
       saveBeatOffset(key, offset);
@@ -954,24 +1031,51 @@ export class SpotifySonosCard extends LitElement {
 
   private maybeAutoRotatePreset(p: Playback) {
     if (!this.config.visualizer_auto_rotate) return;
-    if (p.mode === "idle") return;
-    const seed = p.seed.replace(/\|/g, "").trim() ? p.seed : undefined;
-    if (!seed) return;
-    if (this.lastAutoRotateSeed === undefined) {
-      this.lastAutoRotateSeed = seed;
+    if (p.mode === "idle") {
+      this.lastAutoRotateTrack = undefined;
       return;
     }
-    if (seed === this.lastAutoRotateSeed) return;
-    this.lastAutoRotateSeed = seed;
-    const next = nextPresetId(this.resolvePreset());
-    if (this.config.visualizer_select_entity) {
+    const curr: TrackIdentity = {
+      trackId: p.trackId,
+      fallbackKey: p.fallbackTrackKey,
+    };
+    if (!curr.trackId && !curr.fallbackKey) return;
+    if (!this.lastAutoRotateTrack) {
+      this.lastAutoRotateTrack = curr;
+      return;
+    }
+    if (isSameTrackIdentity(this.lastAutoRotateTrack, curr)) {
+      this.lastAutoRotateTrack = {
+        trackId: curr.trackId ?? this.lastAutoRotateTrack.trackId,
+        fallbackKey: curr.fallbackKey ?? this.lastAutoRotateTrack.fallbackKey,
+      };
+      const helper = this.config.visualizer_select_entity;
+      const scope = helper ? `helper:${helper}` : "local";
+      upgradeAutoRotateClaim(
+        scope,
+        p.room.coordinator,
+        this.lastAutoRotateTrack,
+      );
+      return;
+    }
+    this.lastAutoRotateTrack = curr;
+    const helper = this.config.visualizer_select_entity;
+    const scope = helper ? `helper:${helper}` : "local";
+    const claim = claimAutoRotate(scope, p.room.coordinator, curr, () =>
+      nextPresetId(this.resolvePreset()),
+    );
+    if (!claim.claimed) return;
+    const next = claim.preset;
+    const session = this.session;
+    if (helper) {
       this.presetOverride = next;
     }
-    void selectPreset(
-      this.hass,
-      next,
-      this.config.visualizer_select_entity,
-    ).catch(() => {});
+    void selectPreset(this.hass, next, helper).catch(() => {
+      if (this.session === session && this.presetOverride === next) {
+        this.presetOverride = undefined;
+        this.requestUpdate();
+      }
+    });
   }
 
   private resolveTheme(): ThemeId {
@@ -1085,9 +1189,27 @@ export class SpotifySonosCard extends LitElement {
             }
             this.themeOverride = id;
             this.requestUpdate();
+            const session = this.session;
             return this.run(
               "theme",
-              () => selectTheme(this.hass, id, this.config.theme_select_entity),
+              async () => {
+                try {
+                  await selectTheme(
+                    this.hass,
+                    id,
+                    this.config.theme_select_entity,
+                  );
+                } catch (e) {
+                  if (
+                    this.session === session &&
+                    this.themeOverride === id &&
+                    this.config.theme_select_entity
+                  ) {
+                    this.themeOverride = undefined;
+                  }
+                  throw e;
+                }
+              },
               false,
             );
           },
@@ -1100,12 +1222,22 @@ export class SpotifySonosCard extends LitElement {
             return this.run(
               "preset",
               async () => {
-                await selectPreset(
-                  this.hass,
-                  id,
-                  this.config.visualizer_select_entity,
-                );
-                if (this.session === session) this.close();
+                try {
+                  await selectPreset(
+                    this.hass,
+                    id,
+                    this.config.visualizer_select_entity,
+                  );
+                  if (this.session === session) this.close();
+                } catch (e) {
+                  if (
+                    this.session === session &&
+                    this.presetOverride === id
+                  ) {
+                    this.presetOverride = undefined;
+                  }
+                  throw e;
+                }
               },
               false,
             );
@@ -1211,9 +1343,7 @@ export class SpotifySonosCard extends LitElement {
     }
     this.reconcilePendingInputs(p);
     this.media.update(p, this.config.audio_features_lookup !== false);
-    if (this.beatTapTrack && this.beatTapTrack !== this.beatTrackKey(p)) {
-      this.resetBeatTaps();
-    }
+    this.syncBeatTrack(p);
     this.maybeAutoRotatePreset(p);
     this.updateTimeline(p);
     void this.maybeRefreshMetadata(p, now);

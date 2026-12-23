@@ -3,6 +3,8 @@ import { createCanvas } from "@napi-rs/canvas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AudioSynth } from "../src/visualizers/audio-synth";
 import {
+  BEAT_SLIDER_STEP_MS,
+  beatSliderBoundsMs,
   computeBeatOffsetFromTaps,
   formatBeatOffsetMs,
   normalizeBeatOffset,
@@ -1454,6 +1456,38 @@ describe("beat phase offset math and AudioSynth integration", () => {
     expect(formatBeatOffsetMs(-0.04)).toBe("-40 ms");
     expect(resolveTrackBpm("seed", bpm120Features)).toBe(120);
     expect(resolveTrackBpm("seed", null)).toBeGreaterThanOrEqual(92);
+  });
+
+  it("handles non-integral beat periods and keeps slider zero-reachable without positive half-period wrap", () => {
+    const bpms = [55, 97.7, 113.3, 120, 128, 137.5, 200];
+    for (const bpm of bpms) {
+      const bounds = beatSliderBoundsMs(bpm, BEAT_SLIDER_STEP_MS);
+      expect(bounds.min).toBe(-bounds.max);
+      // 0 ms must always lie on an exact step from min
+      expect((0 - bounds.min) % bounds.step).toBe(0);
+      // Dragging to +max must stay strictly positive (never wrap to negative)
+      const normalizedMax = normalizeBeatOffset(bounds.max / 1000, bpm);
+      expect(normalizedMax).toBeCloseTo(bounds.max / 1000, 6);
+      expect(normalizedMax).toBeGreaterThan(0);
+      // Dragging to -max must stay strictly negative
+      const normalizedMin = normalizeBeatOffset(bounds.min / 1000, bpm);
+      expect(normalizedMin).toBeCloseTo(bounds.min / 1000, 6);
+      expect(normalizedMin).toBeLessThan(0);
+    }
+
+    // Non-integral period math (113.3 BPM => period = 0.5295675s)
+    const period113 = 60 / 113.3;
+    const targetOffset = 0.085;
+    const taps = [
+      10 * period113 + targetOffset,
+      11 * period113 + targetOffset + 0.002,
+      12 * period113 + targetOffset - 0.002,
+    ];
+    expect(computeBeatOffsetFromTaps(taps, 113.3)).toBeCloseTo(targetOffset, 3);
+    // Nudging across the non-integral half-period wraps cleanly within [-period/2, +period/2)
+    const wrapped = nudgeBeatOffset(0.25, 0.05, 113.3);
+    expect(wrapped).toBeLessThan(0);
+    expect(wrapped).toBeCloseTo(0.3 - period113, 3);
   });
 
   it("computes beat offset from single, multi-tap, and boundary-straddling taps via circular mean", () => {

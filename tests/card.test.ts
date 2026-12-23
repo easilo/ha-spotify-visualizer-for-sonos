@@ -1684,6 +1684,7 @@ it("auto-rotates visualizer presets per track change only when visualizer_auto_r
     speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
     default_speaker: id,
     spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
     visualizer_select_entity: helper,
     visualizer_auto_rotate: true,
   });
@@ -1867,4 +1868,423 @@ it("remembers theme per room entity and falls back to existing resolution order 
   toggle.click();
   await card.updateComplete;
   expect(card.dataset.theme).toBe("album");
+  expect(JSON.parse(localStorage.getItem("spotify-sonos-card:room-themes")!)).toEqual({});
+});
+
+it("does not double-rotate on metadata enrichment, reanchors after idle, and prevents multi-card double-advance", async () => {
+  const track1 = "1111111111111111111111";
+  const track2 = "2222222222222222222222";
+  const track3 = "3333333333333333333333";
+  const track4 = "4444444444444444444444";
+  const canvasPreset = (c: SpotifySonosCard) =>
+    (c.shadowRoot!.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      preset: string;
+    }).preset;
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: `spotify:track:${track1}`,
+          media_title: "Track One",
+          volume_level: 0.5,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Track One" },
+      },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    visualizer_auto_rotate: true,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("mirrored_bars");
+
+  // Enriching artist/album/title while trackId stays track1 must NOT rotate
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: `spotify:track:${track1}`,
+          media_title: "Track One (Remastered)",
+          media_artist: "Artist One",
+          media_album_name: "Album One",
+          volume_level: 0.5,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("mirrored_bars");
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBeNull();
+
+  // Track 2 on x-rincon-queue before SpotifyPlus catches up -> rotates ONCE
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "x-rincon-queue:RINCON_1#0",
+          media_title: "Track Two",
+          volume_level: 0.5,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("classic_spectrum");
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBe(
+    "classic_spectrum",
+  );
+
+  // SpotifyPlus catches up with track2 ID + artist/album -> must NOT rotate a second time
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "x-rincon-queue:RINCON_1#0",
+          media_title: "Track Two",
+          media_artist: "Artist Two",
+          media_album_name: "Album Two",
+          volume_level: 0.5,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: {
+          source: "Den",
+          media_title: "Track Two",
+          sp_track_uri_origin: `spotify:track:${track2}`,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("classic_spectrum");
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBe(
+    "classic_spectrum",
+  );
+
+  // Going idle does not rotate; resuming from idle on Track 3 reanchors without rotating
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: { state: "idle", attributes: { volume_level: 0.5 } },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("classic_spectrum");
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: `spotify:track:${track3}`,
+          media_title: "Track Three",
+          volume_level: 0.5,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset(card)).toBe("classic_spectrum");
+
+  // Mount a second card watching the same room + shared helper; Track 4 must advance ONCE, not twice
+  const helper = "input_select.shared_viz";
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "classic_spectrum", attributes: {} },
+    },
+  };
+  const cfg = {
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    visualizer_select_entity: helper,
+    visualizer_auto_rotate: true,
+  };
+  const card2 = document.createElement("spotify-sonos-card") as SpotifySonosCard;
+  try {
+    card.setConfig(cfg);
+    card.hass = hass;
+    card2.setConfig(cfg);
+    card2.hass = hass;
+    document.body.append(card2);
+    await Promise.all([card.updateComplete, card2.updateComplete]);
+    callService.mockClear();
+
+    hass = {
+      ...hass,
+      states: {
+        ...hass.states,
+        [id]: {
+          state: "playing",
+          attributes: {
+            source: "Spotify",
+            media_content_id: `spotify:track:${track4}`,
+            media_title: "Track Four",
+            volume_level: 0.5,
+          },
+        },
+      },
+    };
+    card.hass = hass;
+    card2.hass = hass;
+    await Promise.all([card.updateComplete, card2.updateComplete]);
+
+    const selectCalls = callService.mock.calls.filter(
+      (c) => c[0] === "input_select" && c[1] === "select_option",
+    );
+    expect(selectCalls).toHaveLength(1);
+    expect(selectCalls[0]![2]).toEqual({
+      entity_id: helper,
+      option: "mesh_grid",
+    });
+    expect(localStorage.getItem("spotify-sonos-card:preset")).toBe("mesh_grid");
+  } finally {
+    card2.remove();
+  }
+});
+
+it("migrates fallback beat offset and active taps when trackId and audio features resolve late, and keeps slider zero-reachable without wrap", async () => {
+  const resolvedTrackId = "5cOdK2wGLETKBW3PvgPWqT";
+  const baseTime = Date.parse("2026-01-01T00:00:00Z");
+  vi.setSystemTime(baseTime);
+
+  let resolveFeatures!: (value: unknown) => void;
+  const featurePromise = new Promise((resolve) => {
+    resolveFeatures = resolve;
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => featurePromise),
+  );
+
+  // Start on x-rincon-queue before SpotifyPlus catches up (no trackId, no audioFeatures yet)
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "x-rincon-queue:RINCON_9#0",
+          media_title: "Late Track",
+          media_duration: 200,
+          media_position: 10.0,
+          media_position_updated_at: new Date(baseTime).toISOString(),
+          volume_level: 0.5,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Previous Song" },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+
+  button("Appearance").click();
+  await card.updateComplete;
+
+  const tapBtn = () => root.querySelector<HTMLButtonElement>(".beat-tap")!;
+  const readout = () => root.querySelector(".beat-readout strong")!.textContent!;
+
+  // Tap twice on the beat at +100ms and +600ms (will align cleanly to +100 ms once 120 BPM resolves)
+  vi.setSystemTime(baseTime + 100);
+  tapBtn().click();
+  await card.updateComplete;
+  vi.setSystemTime(baseTime + 600);
+  tapBtn().click();
+  await card.updateComplete;
+  expect(tapBtn().textContent).toContain("(2)");
+
+  const fallbackStored = JSON.parse(
+    localStorage.getItem("spotify-sonos-card:beat-offsets")!,
+  );
+  expect(Object.keys(fallbackStored)).toEqual(["x-rincon-queue:RINCON_9#0|late track"]);
+
+  // SpotifyPlus catches up with canonical trackId -> offset & active taps migrate to trackId
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      "media_player.sp": {
+        state: "playing",
+        attributes: {
+          source: "Den",
+          media_title: "Late Track",
+          sp_track_uri_origin: `spotify:track:${resolvedTrackId}`,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+
+  // Tap sequence must still be active (count 2) and localStorage key migrated from fallback to trackId
+  expect(tapBtn().textContent).toContain("(2)");
+  const migratedStored = JSON.parse(
+    localStorage.getItem("spotify-sonos-card:beat-offsets")!,
+  );
+  expect(Object.keys(migratedStored)).toEqual([resolvedTrackId]);
+
+  // Delayed ReccoBeats features resolve at 128 BPM (non-integral half-period 234.375 ms)
+  resolveFeatures({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      content: [
+        {
+          tempo: 128,
+          energy: 0.85,
+          danceability: 0.8,
+          loudness: -6,
+          acousticness: 0.1,
+          speechiness: 0.03,
+        },
+      ],
+    }),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+
+  // Active taps recomputed with 128 BPM and 3rd tap continues the same sequence
+  expect(root.querySelector(".beat-readout small")!.textContent).toBe("128 BPM");
+  const period128 = 60 / 128;
+  vi.setSystemTime(baseTime + Math.round(100 + 2 * period128 * 1000));
+  tapBtn().click();
+  await card.updateComplete;
+  expect(tapBtn().textContent).toContain("(3)");
+
+  // Slider bounds at 128 BPM: min = -230, max = 230, step = 5 -> 0 is reachable and +max never wraps
+  const slider = root.querySelector<HTMLInputElement>('[aria-label="Beat offset"]')!;
+  expect(slider.min).toBe("-230");
+  expect(slider.max).toBe("230");
+  expect(slider.step).toBe("5");
+
+  slider.value = "230";
+  slider.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+  expect(readout()).toBe("+230 ms");
+  expect(
+    JSON.parse(localStorage.getItem("spotify-sonos-card:beat-offsets")!),
+  ).toEqual({ [resolvedTrackId]: 0.23 });
+
+  slider.value = "0";
+  slider.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+  expect(readout()).toBe("0 ms");
+  expect(
+    JSON.parse(localStorage.getItem("spotify-sonos-card:beat-offsets")!),
+  ).toEqual({});
+});
+
+it("clears optimistic preset override when visualizer_select_entity write rejects", async () => {
+  const helper = "input_select.viz_fail";
+  const canvasPreset = () =>
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      preset: string;
+    }).preset;
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "mirrored_bars", attributes: {} },
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "spotify:track:1111111111111111111111",
+          media_title: "Song 1",
+          volume_level: 0.5,
+        },
+      },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    visualizer_select_entity: helper,
+    visualizer_auto_rotate: true,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+
+  // Auto-rotate helper write fails -> must revert from optimistic classic_spectrum back to helper state
+  callService.mockImplementation(async (domain) => {
+    if (domain === "input_select") throw new Error("helper write failed");
+  });
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "spotify:track:2222222222222222222222",
+          media_title: "Song 2",
+          volume_level: 0.5,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+
+  // Manual preset click helper write fails -> must revert from optimistic mesh_grid back to helper state
+  button("Appearance").click();
+  await card.updateComplete;
+  root.querySelectorAll<HTMLButtonElement>(".previews button")[2]!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
 });

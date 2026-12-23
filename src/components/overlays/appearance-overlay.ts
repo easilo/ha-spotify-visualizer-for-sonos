@@ -4,7 +4,11 @@ import type { ThemeId } from "../../themes/registry";
 import { themes } from "../../themes/registry";
 import type { VisualizerPalette } from "../../visualizers/types";
 import { presets } from "../../visualizers/registry";
-import { formatBeatOffsetMs } from "../../visualizers/beat-sync";
+import {
+  BEAT_SLIDER_STEP_MS,
+  beatSliderBoundsMs,
+  formatBeatOffsetMs,
+} from "../../visualizers/beat-sync";
 
 export interface BeatSyncControls {
   enabled: boolean;
@@ -39,16 +43,17 @@ export function appearanceOverlay(
   roomTheme?: RoomThemeControls,
   autoRotate = false,
 ) {
-  const halfPeriodMs = beatSync
-    ? Math.max(50, Math.round(30000 / Math.max(55, beatSync.bpm)))
-    : 250;
+  const bounds = beatSliderBoundsMs(
+    beatSync ? beatSync.bpm : 120,
+    BEAT_SLIDER_STEP_MS,
+  );
   const offsetMs = beatSync
     ? Math.max(
-        -halfPeriodMs,
-        Math.min(halfPeriodMs, Math.round(beatSync.offsetSeconds * 1000)),
+        bounds.min,
+        Math.min(bounds.max, Math.round(beatSync.offsetSeconds * 1000)),
       )
     : 0;
-  const pct = ((offsetMs + halfPeriodMs) / (2 * halfPeriodMs)) * 100;
+  const pct = ((offsetMs - bounds.min) / (bounds.max - bounds.min)) * 100;
   const hasOffset = !!beatSync && Math.abs(beatSync.offsetSeconds) >= 0.0005;
 
   return html`<h4 class="section-label">Theme</h4>
@@ -156,9 +161,9 @@ export function appearanceOverlay(
                   aria-label="Beat offset"
                   aria-valuetext=${formatBeatOffsetMs(beatSync.offsetSeconds)}
                   type="range"
-                  min=${-halfPeriodMs}
-                  max=${halfPeriodMs}
-                  step="5"
+                  min=${bounds.min}
+                  max=${bounds.max}
+                  step=${bounds.step}
                   ?disabled=${!beatSync.enabled}
                   style=${`--pct:${pct}%`}
                   .value=${live(String(offsetMs))}

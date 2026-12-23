@@ -11,8 +11,10 @@ import {
 import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
+  claimAutoRotate,
   clearBeatOffset,
   clearRoomTheme,
+  migrateBeatOffset,
   read as readPref,
   readBeatOffset,
   readRoomTheme,
@@ -21,6 +23,7 @@ import {
   selectPreset,
   selectTheme,
   themeId,
+  upgradeAutoRotateClaim,
 } from "../src/state/preferences";
 import { nextPresetId, presets } from "../src/visualizers/registry";
 import { resolveVisualizerPalette } from "../src/themes/palette";
@@ -1060,6 +1063,77 @@ it("persists, updates, clears, and bounds per-track beat offsets in localStorage
     expect(readBeatOffset("track-4")).toBe(0);
     expect(readBeatOffset("track-5")).toBe(0.05);
     expect(readBeatOffset("track-204")).toBe(0.05);
+
+    // Migrates fallback offset to resolved canonical track ID and prunes fallback entry
+    storage.clear();
+    saveBeatOffset("x-rincon-queue:R#0|song a", 0.115);
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("x-rincon-queue:R#0|song a")).toBe(0);
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      "4cOdK2wGLETKBW3PvgPWqT": 0.115,
+    });
+    // No-op migration preserves existing canonical offset when fallback has no saved entry
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("deduplicates shared auto-rotate claims across cards including late trackId upgrades", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const first = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "classic_spectrum",
+    );
+    expect(first).toEqual({ claimed: true, preset: "classic_spectrum" });
+
+    // Second card seeing the same fallback key does not claim again
+    const second = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "mesh_grid",
+    );
+    expect(second).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // Upgrading claim with late-resolved trackId prevents a second card seeing trackId from double-advancing
+    upgradeAutoRotateClaim("local", "media_player.den", {
+      trackId: "2222222222222222222222",
+      fallbackKey: "x-rincon-queue:R#0|song b",
+    });
+    const third = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "2222222222222222222222",
+        fallbackKey: "x-rincon-queue:R#0|song b",
+      },
+      () => "mesh_grid",
+    );
+    expect(third).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // A genuinely new track claims and advances
+    const next = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "mesh_grid",
+    );
+    expect(next).toEqual({ claimed: true, preset: "mesh_grid" });
   } finally {
     vi.unstubAllGlobals();
   }
