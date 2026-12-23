@@ -5,6 +5,7 @@ const METALLIC_PARTICLE_ACCENT = STEEL_BLUE;
 const SILVER_PARTICLE = "#dce5ea";
 const METALLIC_COUNT = 190;
 const METALLIC_SEED = 0x51a7c3d9;
+const TWO_PI = Math.PI * 2;
 
 function nextRand(state: { value: number }): number {
   let t = (state.value += 0x6d2b79f5);
@@ -24,27 +25,20 @@ export function particleDance(): VisualizerPlugin {
   const sizeScale = new Float32Array(METALLIC_COUNT);
   const wobblePhase = new Float32Array(METALLIC_COUNT);
   const wobbleFreq = new Float32Array(METALLIC_COUNT);
-  const smoothBands = new Float32Array(METALLIC_COUNT);
-  const targetBands = new Float32Array(METALLIC_COUNT);
   const px = new Float32Array(METALLIC_COUNT);
   const py = new Float32Array(METALLIC_COUNT);
   const pr = new Float32Array(METALLIC_COUNT);
-  let metallicInitialized = false;
-  let lastMode: "none" | "album" | "metallic" = "none";
 
   function seedMetallic() {
     const rng = { value: METALLIC_SEED };
     for (let i = 0; i < METALLIC_COUNT; i++) {
-      angles[i] = nextRand(rng) * Math.PI * 2;
+      angles[i] = nextRand(rng) * TWO_PI;
       orbitScale[i] = 0.28 + 0.72 * nextRand(rng);
       baseSpeed[i] = 0.14 + 0.34 * nextRand(rng);
       sizeScale[i] = 0.45 + 0.55 * nextRand(rng);
-      wobblePhase[i] = nextRand(rng) * Math.PI * 2;
+      wobblePhase[i] = nextRand(rng) * TWO_PI;
       wobbleFreq[i] = 1.2 + 1.8 * nextRand(rng);
     }
-    smoothBands.fill(0);
-    targetBands.fill(0);
-    metallicInitialized = false;
   }
 
   seedMetallic();
@@ -56,16 +50,8 @@ export function particleDance(): VisualizerPlugin {
       targets.fill(0);
       initialized = false;
       seedMetallic();
-      lastMode = "none";
     },
     isSettled: () => {
-      if (lastMode === "metallic") {
-        if (!metallicInitialized) return false;
-        for (let i = 0; i < METALLIC_COUNT; i++) {
-          if (Math.abs(smoothBands[i] - targetBands[i]) > 0.008) return false;
-        }
-        return true;
-      }
       if (!initialized) return false;
       for (let i = 0; i < 120; i++) {
         if (Math.abs(radii[i] - targets[i]) > 0.008) return false;
@@ -74,11 +60,16 @@ export function particleDance(): VisualizerPlugin {
     },
     label: "Particle Dance",
     render(ctx, w, h, f) {
+      initialized = true;
+      const damp = 1 - Math.exp(-10 * f.dt);
+      for (let i = 0; i < 120; i++) {
+        const target =
+          0.08 + (i % 17) / 60 + f.bands[i % 64] * 0.12 + f.beat * 0.13;
+        targets[i] = target;
+        radii[i] += (target - radii[i]) * damp;
+      }
+
       if (f.palette.metallic) {
-        lastMode = "metallic";
-        const firstFrame = !metallicInitialized;
-        metallicInitialized = true;
-        const damp = firstFrame ? 1 : 1 - Math.exp(-10 * f.dt);
         const cx = w * 0.5;
         const cy = h * 0.5;
         const R = 0.46 * Math.min(w, h);
@@ -90,10 +81,10 @@ export function particleDance(): VisualizerPlugin {
         ctx.lineWidth = 1;
         ctx.beginPath();
         if (typeof ctx.ellipse === "function") {
-          ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+          ctx.ellipse(cx, cy, rx, ry, 0, 0, TWO_PI);
         } else {
           for (let s = 0; s <= 48; s++) {
-            const a = (s * Math.PI * 2) / 48;
+            const a = (s * TWO_PI) / 48;
             const ex = cx + Math.cos(a) * rx;
             const ey = cy + Math.sin(a) * ry;
             if (s === 0) ctx.moveTo(ex, ey);
@@ -107,11 +98,12 @@ export function particleDance(): VisualizerPlugin {
         ctx.beginPath();
         let hasSpokes = false;
         for (let i = 0; i < METALLIC_COUNT; i++) {
-          const target = f.bands[i % 64];
-          targetBands[i] = target;
-          smoothBands[i] += (target - smoothBands[i]) * damp;
-          const v = smoothBands[i];
-          angles[i] += baseSpeed[i] * (0.25 + v * 2.2) * f.dt;
+          const v = f.bands[i % 64];
+          const nextAngle = angles[i] + baseSpeed[i] * (0.25 + v * 2.2) * f.dt;
+          angles[i] =
+            nextAngle >= TWO_PI || nextAngle < 0
+              ? ((nextAngle % TWO_PI) + TWO_PI) % TWO_PI
+              : nextAngle;
           const wobble =
             Math.sin(f.time * wobbleFreq[i] + wobblePhase[i]) *
             0.045 *
@@ -139,7 +131,7 @@ export function particleDance(): VisualizerPlugin {
           const y = py[i];
           const r = pr[i];
           ctx.moveTo(x + r, y);
-          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.arc(x, y, r, 0, TWO_PI);
         }
         ctx.fill();
 
@@ -151,7 +143,7 @@ export function particleDance(): VisualizerPlugin {
           const y = py[i];
           const halo = pr[i] * 2;
           ctx.moveTo(x + halo, y);
-          ctx.arc(x, y, halo, 0, Math.PI * 2);
+          ctx.arc(x, y, halo, 0, TWO_PI);
         }
         ctx.fill();
 
@@ -162,16 +154,13 @@ export function particleDance(): VisualizerPlugin {
           const y = py[i];
           const r = pr[i];
           ctx.moveTo(x + r, y);
-          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.arc(x, y, r, 0, TWO_PI);
         }
         ctx.fill();
         ctx.globalAlpha = 1;
         return;
       }
 
-      lastMode = "album";
-      initialized = true;
-      const damp = 1 - Math.exp(-10 * f.dt);
       const rx = f.background ? Math.max(w, h) : w;
       const ry = f.background ? Math.max(w, h) : h;
       const dotScale = f.background ? Math.max(1, Math.min(2, rx / 500)) : 1;
@@ -181,15 +170,11 @@ export function particleDance(): VisualizerPlugin {
       ctx.beginPath();
       for (let i = 0; i < 120; i++) {
         const angle = i * 2.4 + f.time * (0.1 + (i % 5) * 0.07);
-        const target =
-          0.08 + (i % 17) / 60 + f.bands[i % 64] * 0.12 + f.beat * 0.13;
-        targets[i] = target;
-        radii[i] += (target - radii[i]) * damp;
         const x = w * 0.5 + Math.cos(angle) * radii[i] * rx;
         const y = h * 0.5 + Math.sin(angle) * radii[i] * ry;
         const r = (1 + (i % 4) * 0.6) * dotScale;
         ctx.moveTo(x + r, y);
-        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.arc(x, y, r, 0, TWO_PI);
       }
       ctx.fill();
     },

@@ -9,21 +9,39 @@ const TOP_SEGMENT_INDEX = 13;
 export function classicSpectrum(): VisualizerPlugin {
   const peaks = new Float32Array(32);
   const levels = new Float32Array(32);
+  const metallicPeaks = new Float32Array(32);
+  const metallicLevels = new Float32Array(32);
+  let lastMetallic = false;
   return {
     id: "classic_spectrum",
     reset: () => {
       peaks.fill(0);
       levels.fill(0);
+      metallicPeaks.fill(0);
+      metallicLevels.fill(0);
+      lastMetallic = false;
     },
     isSettled: () => {
+      const activePeaks = lastMetallic ? metallicPeaks : peaks;
+      const activeLevels = lastMetallic ? metallicLevels : levels;
       for (let i = 0; i < 32; i++) {
-        if (Math.abs(peaks[i] - levels[i]) > 0.05) return false;
+        if (Math.abs(activePeaks[i] - activeLevels[i]) > 0.05) return false;
       }
       return true;
     },
     label: "Classic Spectrum",
     render(ctx, w, h, f) {
+      for (let i = 0; i < 32; i++) {
+        const albumLevel = Math.ceil(f.bands[i * 2] * 19);
+        levels[i] = albumLevel;
+        peaks[i] = Math.max(albumLevel, peaks[i] - f.dt * 7);
+      }
       if (f.palette.metallic) {
+        if (!lastMetallic) {
+          metallicPeaks.fill(0);
+          metallicLevels.fill(0);
+        }
+        lastMetallic = true;
         const cols = 32;
         const rows = 20;
         const padX = f.preview ? 4 : Math.max(8, w * 0.02);
@@ -37,8 +55,8 @@ export function classicSpectrum(): VisualizerPlugin {
         for (let i = 0; i < cols; i++) {
           const band = (f.bands[i * 2] + f.bands[i * 2 + 1]) * 0.5;
           const level = Math.round(band * (rows - 1));
-          levels[i] = level;
-          peaks[i] = Math.max(level, peaks[i] - f.dt * 7);
+          metallicLevels[i] = level;
+          metallicPeaks[i] = Math.max(level, metallicPeaks[i] - f.dt * 7);
           const x = padX + i * dx + (dx - barW) * 0.5;
           for (let j = 0; j < level; j++) {
             const y = bottom - (j + 1) * segStep + (segStep - segH);
@@ -51,10 +69,10 @@ export function classicSpectrum(): VisualizerPlugin {
             }
             ctx.fillRect(x, y, barW, segH);
           }
-          if (peaks[i] > 0.2) {
+          if (metallicPeaks[i] > 0.2) {
             const peakY = Math.max(
               top,
-              Math.min(bottom - 2, bottom - peaks[i] * segStep - 2),
+              Math.min(bottom - 2, bottom - metallicPeaks[i] * segStep - 2),
             );
             ctx.globalAlpha = 0.96;
             ctx.fillStyle = CHROME_HIGHLIGHT;
@@ -66,12 +84,11 @@ export function classicSpectrum(): VisualizerPlugin {
         ctx.fillRect(0, bottom + 1, w, 1);
         return;
       }
+      lastMetallic = false;
       const dx = w / 32,
         dy = h / 20;
       for (let i = 0; i < 32; i++) {
-        const level = Math.ceil(f.bands[i * 2] * 19);
-        levels[i] = level;
-        peaks[i] = Math.max(level, peaks[i] - f.dt * 7);
+        const level = levels[i];
         ctx.fillStyle = f.palette.primary;
         for (let j = 0; j < level; j++)
           ctx.fillRect(i * dx, h - (j + 1) * dy, dx * 0.78, dy * 0.76);

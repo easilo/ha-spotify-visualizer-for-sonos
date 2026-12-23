@@ -1140,4 +1140,281 @@ describe("Dark Technical metallic visualizers", () => {
     // Faint orbit ellipse + spokes batch
     expect(strokeCalls).toHaveBeenCalledTimes(2);
   });
+
+  it.each(presets)(
+    "preserves pixel-identical album output after album -> metallic -> album theme switches for $id",
+    ({ create }) => {
+      for (const background of [true, false]) {
+        const synth = new AudioSynth("switch-regression");
+        const switched = create();
+        const albumOnly = create();
+        const cSwitched = createCanvas(320, 180);
+        const ctxSwitched = cSwitched.getContext("2d");
+        const cAlbum = createCanvas(320, 180);
+        const ctxAlbum = cAlbum.getContext("2d");
+
+        const renderStep = (
+          ctx: ReturnType<typeof cSwitched.getContext>,
+          plugin: ReturnType<typeof create>,
+          frame: ReturnType<AudioSynth["next"]>,
+        ) => {
+          ctx.clearRect(0, 0, 320, 180);
+          ctx.save();
+          plugin.render(
+            ctx as unknown as CanvasRenderingContext2D,
+            320,
+            180,
+            frame,
+          );
+          ctx.restore();
+        };
+
+        for (let step = 0; step < 24; step++) {
+          const playing = step < 18;
+          const base = synth.next(1 / 30, playing, 0.85, pink, { background });
+          // Clone bands so both plugins receive identical input
+          const albumFrame = {
+            ...base,
+            bands: new Float32Array(base.bands),
+            palette: pink,
+          };
+          const inMetallic = step >= 6 && step < 16;
+          const switchedFrame = inMetallic
+            ? { ...albumFrame, palette: metallicPalette }
+            : albumFrame;
+
+          renderStep(ctxSwitched, switched, switchedFrame);
+          renderStep(ctxAlbum, albumOnly, albumFrame);
+
+          if (step >= 16) {
+            expect(ctxSwitched.getImageData(0, 0, 320, 180).data).toEqual(
+              ctxAlbum.getImageData(0, 0, 320, 180).data,
+            );
+            expect(switched.isSettled?.() ?? true).toBe(
+              albumOnly.isSettled?.() ?? true,
+            );
+          }
+        }
+      }
+    },
+  );
+
+  it("settles muted metallic particleDance in the exact same frame count as album mode", () => {
+    const synthAlbum = new AudioSynth("mute-settle");
+    const synthMetallic = new AudioSynth("mute-settle");
+    const pdAlbum = particleDance();
+    const pdMetallic = particleDance();
+    const ctx = createCanvas(160, 90).getContext(
+      "2d",
+    ) as unknown as CanvasRenderingContext2D;
+
+    // Warm up with active playback
+    for (let i = 0; i < 45; i++) {
+      pdAlbum.render(
+        ctx,
+        160,
+        90,
+        synthAlbum.next(1 / 60, true, 0.8, pink, { background: true }),
+      );
+      pdMetallic.render(
+        ctx,
+        160,
+        90,
+        synthMetallic.next(1 / 60, true, 0.8, metallicPalette, {
+          background: true,
+        }),
+      );
+    }
+
+    let albumSettleFrame = -1;
+    let metallicSettleFrame = -1;
+    let synthSettleFrame = -1;
+    for (let i = 0; i < 180; i++) {
+      pdAlbum.render(
+        ctx,
+        160,
+        90,
+        synthAlbum.next(1 / 60, true, 0.8, pink, {
+          muted: true,
+          background: true,
+        }),
+      );
+      pdMetallic.render(
+        ctx,
+        160,
+        90,
+        synthMetallic.next(1 / 60, true, 0.8, metallicPalette, {
+          muted: true,
+          background: true,
+        }),
+      );
+
+      const synthReady = synthMetallic.isSettled(true, true, 0.8);
+      if (synthReady && synthSettleFrame === -1) synthSettleFrame = i;
+      if (
+        synthAlbum.isSettled(true, true, 0.8) &&
+        pdAlbum.isSettled?.() &&
+        albumSettleFrame === -1
+      ) {
+        albumSettleFrame = i;
+      }
+      if (synthReady && pdMetallic.isSettled?.() && metallicSettleFrame === -1) {
+        metallicSettleFrame = i;
+      }
+    }
+
+    expect(synthSettleFrame).toBeGreaterThan(0);
+    expect(albumSettleFrame).toBe(synthSettleFrame);
+    expect(metallicSettleFrame).toBe(albumSettleFrame);
+  });
+
+  it("renders wavyForm metallic ribbons, reflection fill gradient, and layered foreground chrome strokes", () => {
+    const strokes: Array<{
+      strokeStyle: string;
+      globalAlpha: number;
+      lineWidth: number;
+    }> = [];
+    const gradientStops: Array<[number, string]> = [];
+    const gradient = {
+      addColorStop: vi.fn((offset: number, color: string) => {
+        gradientStops.push([offset, color]);
+      }),
+    };
+    const fillCalls: unknown[] = [];
+    const createLinearGradient = vi.fn(() => gradient);
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      lineCap: "butt",
+      lineJoin: "miter",
+      fillStyle: "" as unknown,
+      shadowColor: "",
+      shadowBlur: 0,
+      globalAlpha: 1,
+      globalCompositeOperation: "source-over",
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      createLinearGradient,
+      stroke: vi.fn(function (this: {
+        strokeStyle: string;
+        globalAlpha: number;
+        lineWidth: number;
+      }) {
+        strokes.push({
+          strokeStyle: this.strokeStyle,
+          globalAlpha: this.globalAlpha,
+          lineWidth: this.lineWidth,
+        });
+      }),
+      fill: vi.fn(function (this: { fillStyle: unknown }) {
+        fillCalls.push(this.fillStyle);
+      }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const frame = {
+      time: 1.25,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.7,
+      beat: 0.5,
+      bands: new Float32Array(64).fill(0.65),
+      palette: metallicPalette,
+      background: true,
+    };
+
+    wavyForm.render(ctx, 320, 200, frame);
+
+    // 4 back silver ribbons + 3 layered foreground chrome glow strokes
+    expect(strokes).toHaveLength(7);
+    const backStrokes = strokes.slice(0, 4);
+    expect(backStrokes.every((s) => s.strokeStyle === "#d8e2e8")).toBe(true);
+    expect(backStrokes[0]!.globalAlpha).toBeCloseTo(0.14, 5);
+    expect(backStrokes[3]!.globalAlpha).toBeCloseTo(0.66, 5);
+    for (let i = 1; i < backStrokes.length; i++) {
+      expect(backStrokes[i]!.globalAlpha).toBeGreaterThan(
+        backStrokes[i - 1]!.globalAlpha,
+      );
+    }
+
+    // Filled silver reflection below front ribbon fading 0.16 -> 0
+    expect(createLinearGradient).toHaveBeenCalledTimes(1);
+    expect(createLinearGradient).toHaveBeenCalledWith(0, 100, 0, 200);
+    expect(gradientStops).toEqual([
+      [0, "rgba(220, 229, 234, 0.16)"],
+      [1, "rgba(220, 229, 234, 0)"],
+    ]);
+    expect(fillCalls).toEqual([gradient]);
+
+    // Foreground bright chrome ribbon: 3 layered alpha strokes, shadowBlur stays 0
+    const frontStrokes = strokes.slice(4);
+    expect(frontStrokes.every((s) => s.strokeStyle === "#f8fbff")).toBe(true);
+    expect(frontStrokes.map((s) => s.lineWidth)).toEqual([8, 4.2, 2]);
+    expect(frontStrokes.map((s) => s.globalAlpha)).toEqual([0.14, 0.3, 0.96]);
+    expect(ctx.shadowBlur).toBe(0);
+    expect(ctx.globalCompositeOperation).toBe("source-over");
+
+    // Second render at same height reuses cached reflection gradient
+    wavyForm.render(ctx, 320, 200, { ...frame, time: 1.5 });
+    expect(createLinearGradient).toHaveBeenCalledTimes(1);
+
+    // Album mode preserves composite behavior and skips metallic reflection fill
+    fillCalls.length = 0;
+    wavyForm.render(ctx, 320, 200, { ...frame, palette: pink });
+    expect(ctx.globalCompositeOperation).toBe("screen");
+    expect(fillCalls).toHaveLength(0);
+  });
+
+  it("wraps metallic particleDance angles cleanly over extended kiosk playback", () => {
+    const noop = () => {};
+    let record = false;
+    const arcs: Array<[number, number, number]> = [];
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      fillStyle: "",
+      shadowBlur: 0,
+      globalAlpha: 1,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      stroke: noop,
+      fill: noop,
+      ellipse: noop,
+      arc(x: number, y: number, r: number) {
+        if (record) arcs.push([x, y, r]);
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    const pd = particleDance();
+    const bands = new Float32Array(64).fill(0.8);
+    // Simulate 5,000 frames at dt = 0.05 (250s -> dozens of full orbital wraps)
+    for (let step = 0; step < 5000; step++) {
+      record = step === 4999;
+      pd.render(ctx, 400, 300, {
+        time: step * 0.05,
+        dt: 0.05,
+        isPlaying: true,
+        energy: 0.8,
+        beat: 0,
+        bands,
+        palette: metallicPalette,
+        background: true,
+      });
+    }
+
+    // 190 particles (152 silver + 38 steel-blue halos + 38 steel-blue cores)
+    expect(arcs).toHaveLength(152 + 38 * 2);
+    for (const [x, y, r] of arcs) {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+      expect(Number.isFinite(r)).toBe(true);
+      expect(x).toBeGreaterThan(-100);
+      expect(x).toBeLessThan(500);
+      expect(y).toBeGreaterThan(-100);
+      expect(y).toBeLessThan(400);
+    }
+  });
 });
