@@ -65,6 +65,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 it("stops animation while hidden and disconnects observers on removal", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
   let onResize: ResizeObserverCallback | undefined;
   const observe = vi.fn((target: Element) => {
     onResize?.(

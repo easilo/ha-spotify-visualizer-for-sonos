@@ -59,7 +59,7 @@ Set the default with `visualizer_preset`. The `visualizer_select_entity` helper 
 
 The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features, playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. The browser keeps up to 200 track IDs and their lookup results in `localStorage` across sessions. The oldest entries are evicted first, and confirmed misses expire after 24 hours. Set `audio_features_lookup: false` to skip both the cache and the lookup.
 
-Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
+Animation settles to a flat line when muted or at zero volume. It pauses when the card scrolls out of view, the tab is hidden or a popup is open. With reduced motion enabled, the visualizer draws a static frame.
 
 ### Spotify Connect handoff and fallback
 When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:
