@@ -11,6 +11,7 @@ if (!customElements.get("spotify-sonos-card")) {
   (host.customCards ??= []).push({
     type: "spotify-sonos-card",
     name: "Spotify Sonos Card",
-    description: "Sonos playback, Spotify Connect and animated visualizers.",
+    description:
+      "Sonos playback, Spotify Connect, animated visualizers, and Album & Dark Technical themes.",
   });
 }

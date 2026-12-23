@@ -28,3 +28,8 @@ export const presets: readonly PresetEntry[] = [
 
 export const createPreset = (id: string): VisualizerPlugin =>
   (presets.find((p) => p.id === id) ?? presets[0]).create();
+
+export function nextPresetId(currentId: string): string {
+  const index = presets.findIndex((p) => p.id === currentId);
+  return presets[(index + 1) % presets.length]!.id;
+}

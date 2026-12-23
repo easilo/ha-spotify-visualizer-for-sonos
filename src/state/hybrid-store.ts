@@ -10,6 +10,9 @@ function normalizeTitle(title?: string) {
     .toLowerCase();
 }
 
+const TRACK_SPECIFIC_URI_RE =
+  /^(?:x-sonos-spotify:)?spotify(?::|%3a)track(?::|%3a)[A-Za-z0-9_-]+(?:[?#].*)?$/i;
+
 export function playback(
   hass: Hass,
   config: CardConfig,
@@ -103,6 +106,16 @@ export function playback(
           sameTrack ? metadata?.sp_track_uri_origin : undefined,
           sameTrack ? metadata?.media_content_id : undefined,
         );
+  const trimmedContent = content.trim();
+  const isTrackSpecificUri = TRACK_SPECIFIC_URI_RE.test(trimmedContent);
+  const fallbackTrackKey =
+    mode === "idle"
+      ? undefined
+      : isTrackSpecificUri
+        ? trimmedContent
+        : sonosTitle
+          ? `${trimmedContent}|${sonosTitle}`
+          : undefined;
   const art =
     attrs.entity_picture ||
     (sameTrack
@@ -139,6 +152,7 @@ export function playback(
     muted: room.muted,
     unavailable,
     trackId,
+    fallbackTrackKey,
     duration,
     position,
     rawPosition,

@@ -11,11 +11,22 @@ import {
 import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
+  claimAutoRotate,
+  clearAutoRotateClaim,
+  clearBeatOffset,
+  clearRoomTheme,
+  migrateBeatOffset,
   read as readPref,
+  readBeatOffset,
+  readRoomTheme,
+  saveBeatOffset,
+  saveRoomTheme,
   selectPreset,
   selectTheme,
   themeId,
+  upgradeAutoRotateClaim,
 } from "../src/state/preferences";
+import { nextPresetId, presets } from "../src/visualizers/registry";
 import { resolveVisualizerPalette } from "../src/themes/palette";
 import {
   command,
@@ -923,6 +934,25 @@ it("validates theme and theme_select_entity config fields", () => {
   expect(() =>
     validateConfig({ ...config, theme_select_entity: "" }),
   ).toThrow("Invalid theme_select_entity.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: true,
+      per_room_theme: true,
+    }),
+  ).not.toThrow();
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: "yes" as unknown as boolean,
+    }),
+  ).toThrow("visualizer_auto_rotate must be a boolean.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      per_room_theme: "yes" as unknown as boolean,
+    }),
+  ).toThrow("per_room_theme must be a boolean.");
 });
 
 it("resolves themeId in order: helper > localStorage > config > default, falling through invalid values", async () => {
@@ -989,4 +1019,227 @@ it("resolves visualizer palette for album vs dark-technical themes", () => {
   expect(darkTech.primary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.secondary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.glow).toContain("0.22");
+});
+
+it("persists, updates, clears, and bounds per-track beat offsets in localStorage", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(readBeatOffset(undefined)).toBe(0);
+
+    saveBeatOffset("trackA", 0.1234);
+    saveBeatOffset("trackB", -0.085);
+    expect(readBeatOffset("trackA")).toBe(0.123);
+    expect(readBeatOffset("trackB")).toBe(-0.085);
+
+    // Saving ~0 prunes the track entry cleanly
+    saveBeatOffset("trackA", 0);
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      trackB: -0.085,
+    });
+
+    // Clearing removes the entry
+    clearBeatOffset("trackB");
+    expect(readBeatOffset("trackB")).toBe(0);
+
+    // Handles malformed storage gracefully
+    storage.set("spotify-sonos-card:beat-offsets", "{bad json");
+    expect(readBeatOffset("trackA")).toBe(0);
+    storage.set("spotify-sonos-card:beat-offsets", JSON.stringify(["array"]));
+    expect(readBeatOffset("trackA")).toBe(0);
+
+    // Bounds stored entries to max 200 (evicts oldest)
+    storage.clear();
+    for (let i = 0; i < 205; i++) {
+      saveBeatOffset(`track-${i}`, 0.05);
+    }
+    expect(readBeatOffset("track-0")).toBe(0);
+    expect(readBeatOffset("track-4")).toBe(0);
+    expect(readBeatOffset("track-5")).toBe(0.05);
+    expect(readBeatOffset("track-204")).toBe(0.05);
+
+    // Migrates fallback offset to resolved canonical track ID and prunes fallback entry
+    storage.clear();
+    saveBeatOffset("x-rincon-queue:R#0|song a", 0.115);
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("x-rincon-queue:R#0|song a")).toBe(0);
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      "4cOdK2wGLETKBW3PvgPWqT": 0.115,
+    });
+    // No-op migration preserves existing canonical offset when fallback has no saved entry
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("deduplicates shared auto-rotate claims across cards including late trackId upgrades", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const first = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "classic_spectrum",
+    );
+    expect(first).toEqual({ claimed: true, preset: "classic_spectrum" });
+
+    // Second card seeing the same fallback key does not claim again
+    const second = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "mesh_grid",
+    );
+    expect(second).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // Upgrading claim with late-resolved trackId prevents a second card seeing trackId from double-advancing
+    upgradeAutoRotateClaim("local", "media_player.den", {
+      trackId: "2222222222222222222222",
+      fallbackKey: "x-rincon-queue:R#0|song b",
+    });
+    const third = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "2222222222222222222222",
+        fallbackKey: "x-rincon-queue:R#0|song b",
+      },
+      () => "mesh_grid",
+    );
+    expect(third).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // A genuinely new track claims and advances
+    const next = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "mesh_grid",
+    );
+    expect(next).toEqual({ claimed: true, preset: "mesh_grid" });
+
+    // Claims expire after the dedupe TTL window so later repeats can rotate again
+    const later = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "equalizer_rings",
+      Date.now() + 15_000,
+    );
+    expect(later).toEqual({ claimed: true, preset: "equalizer_rings" });
+
+    // Clearing claim on idle/anchor allows immediate repeat sequence without waiting for TTL
+    clearAutoRotateClaim("local", "media_player.den");
+    const afterClear = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "wavy_form",
+    );
+    expect(afterClear).toEqual({ claimed: true, preset: "wavy_form" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps reused Sonos stream URLs distinct by title while treating track-specific Spotify URIs as stable", () => {
+  const attrs = hass.states[a]!.attributes;
+  attrs.source = "Radio";
+  attrs.media_content_id = "x-sonosapi-stream:s25111?sid=254";
+  attrs.media_title = "First Song";
+  const first = playback(hass, config, a, time);
+
+  attrs.media_artist = "Band One";
+  const enriched = playback(hass, config, a, time);
+  expect(enriched.fallbackTrackKey).toBe(first.fallbackTrackKey);
+
+  attrs.media_title = "Second Song";
+  const second = playback(hass, config, a, time);
+  expect(second.fallbackTrackKey).not.toBe(first.fallbackTrackKey);
+  expect(second.fallbackTrackKey).toBe(
+    "x-sonosapi-stream:s25111?sid=254|second song",
+  );
+
+  // Track-specific URI (such as demo spotify:track:0) stays stable across title changes
+  attrs.source = "Spotify";
+  attrs.media_content_id = "spotify:track:0";
+  attrs.media_title = "Neon Tides";
+  const demoTrack = playback(hass, config, a, time);
+  expect(demoTrack.fallbackTrackKey).toBe("spotify:track:0");
+});
+
+it("cycles presets cleanly in nextPresetId", () => {
+  expect(nextPresetId(presets[0]!.id)).toBe(presets[1]!.id);
+  expect(nextPresetId(presets[presets.length - 1]!.id)).toBe(presets[0]!.id);
+  expect(nextPresetId("unknown_preset")).toBe(presets[0]!.id);
+});
+
+it("resolves per-room themes while falling back to existing resolution order for other rooms", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const helper = "input_select.card_theme";
+    const living = "media_player.living_room_sonos";
+    const kitchen = "media_player.kitchen_sonos";
+
+    // Without any per-room entry, resolution matches existing order identically
+    expect(themeId(hass, helper, "dark-technical", living)).toBe(
+      "dark-technical",
+    );
+    storage.set("spotify-sonos-card:theme", "album");
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    hass.states[helper] = { state: "dark-technical", attributes: {} };
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Saving a per-room theme overrides only that room; other rooms fall back to existing order
+    saveRoomTheme(living, "album");
+    expect(readRoomTheme(living)).toBe("album");
+    expect(readRoomTheme(kitchen)).toBeUndefined();
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    expect(themeId(hass, helper, "album", kitchen)).toBe("dark-technical");
+
+    // Omitting roomEntity preserves existing 3-arg resolution
+    expect(themeId(hass, helper, "album")).toBe("dark-technical");
+
+    // Clearing the per-room theme restores existing resolution order
+    clearRoomTheme(living);
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Corrupted room-themes JSON falls back cleanly
+    storage.set("spotify-sonos-card:room-themes", "{corrupt");
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, undefined, "dark-technical", living)).toBe("album");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

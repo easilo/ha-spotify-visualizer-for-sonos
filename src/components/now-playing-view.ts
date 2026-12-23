@@ -52,6 +52,7 @@ export interface NowPlayingOptions {
   sleepSeconds?: number;
   quickPlay?: Item[];
   theme?: ThemeId;
+  beatOffset?: number;
 }
 const VOLUME_STEP = 0.05;
 
@@ -73,6 +74,7 @@ export function nowPlayingView(
     sleepSeconds = 0,
     quickPlay = [],
     theme = "album",
+    beatOffset = 0,
   } = options;
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
@@ -117,6 +119,7 @@ export function nowPlayingView(
         .volume=${effectiveVolume}
         .muted=${muted}
         .position=${position}
+        .beatOffset=${beatOffset}
         .features=${features}
         .preset=${preset}
         .theme=${theme}

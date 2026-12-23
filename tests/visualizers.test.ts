@@ -2,6 +2,15 @@
 import { createCanvas } from "@napi-rs/canvas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AudioSynth } from "../src/visualizers/audio-synth";
+import {
+  BEAT_SLIDER_STEP_MS,
+  beatSliderBoundsMs,
+  computeBeatOffsetFromTaps,
+  formatBeatOffsetMs,
+  normalizeBeatOffset,
+  nudgeBeatOffset,
+  resolveTrackBpm,
+} from "../src/visualizers/beat-sync";
 import { createPreset, presets } from "../src/visualizers/registry";
 import { classicSpectrum } from "../src/visualizers/presets/classic-spectrum";
 import { equalizerRings } from "../src/visualizers/presets/equalizer-rings";
@@ -1416,5 +1425,202 @@ describe("Dark Technical metallic visualizers", () => {
       expect(y).toBeGreaterThan(-100);
       expect(y).toBeLessThan(400);
     }
+  });
+});
+
+describe("beat phase offset math and AudioSynth integration", () => {
+  const bpm120Features = {
+    tempo: 120,
+    energy: 0.85,
+    danceability: 0.8,
+    loudness: -6,
+    acousticness: 0.1,
+    speechiness: 0.04,
+  };
+
+  it("normalizes and nudges beat offsets within [-period/2, +period/2)", () => {
+    // At 120 BPM, period = 0.5s, half-period = 0.25s
+    expect(normalizeBeatOffset(0, 120)).toBe(0);
+    expect(normalizeBeatOffset(0.12, 120)).toBeCloseTo(0.12, 6);
+    expect(normalizeBeatOffset(-0.12, 120)).toBeCloseTo(-0.12, 6);
+    expect(normalizeBeatOffset(0.3, 120)).toBeCloseTo(-0.2, 6);
+    expect(normalizeBeatOffset(10.12, 120)).toBeCloseTo(0.12, 6);
+    expect(normalizeBeatOffset(-0.3, 120)).toBeCloseTo(0.2, 6);
+    expect(normalizeBeatOffset(Number.NaN, 120)).toBe(0);
+    expect(normalizeBeatOffset(0.1, 0)).toBe(0);
+
+    expect(nudgeBeatOffset(0.23, 0.05, 120)).toBeCloseTo(-0.22, 3);
+    expect(nudgeBeatOffset(-0.23, -0.05, 120)).toBeCloseTo(0.22, 3);
+    expect(formatBeatOffsetMs(0)).toBe("0 ms");
+    expect(formatBeatOffsetMs(0.125)).toBe("+125 ms");
+    expect(formatBeatOffsetMs(-0.04)).toBe("-40 ms");
+    expect(resolveTrackBpm("seed", bpm120Features)).toBe(120);
+    expect(resolveTrackBpm("seed", null)).toBeGreaterThanOrEqual(92);
+  });
+
+  it("handles non-integral beat periods and keeps slider zero-reachable without positive half-period wrap", () => {
+    const bpms = [55, 97.7, 113.3, 120, 128, 137.5, 200];
+    for (const bpm of bpms) {
+      const bounds = beatSliderBoundsMs(bpm, BEAT_SLIDER_STEP_MS);
+      expect(bounds.min).toBe(-bounds.max);
+      // 0 ms must always lie on an exact step from min
+      expect((0 - bounds.min) % bounds.step).toBe(0);
+      // Dragging to +max must stay strictly positive (never wrap to negative)
+      const normalizedMax = normalizeBeatOffset(bounds.max / 1000, bpm);
+      expect(normalizedMax).toBeCloseTo(bounds.max / 1000, 6);
+      expect(normalizedMax).toBeGreaterThan(0);
+      // Dragging to -max must stay strictly negative
+      const normalizedMin = normalizeBeatOffset(bounds.min / 1000, bpm);
+      expect(normalizedMin).toBeCloseTo(bounds.min / 1000, 6);
+      expect(normalizedMin).toBeLessThan(0);
+    }
+
+    // Non-integral period math (113.3 BPM => period = 0.5295675s)
+    const period113 = 60 / 113.3;
+    const targetOffset = 0.085;
+    const taps = [
+      10 * period113 + targetOffset,
+      11 * period113 + targetOffset + 0.002,
+      12 * period113 + targetOffset - 0.002,
+    ];
+    expect(computeBeatOffsetFromTaps(taps, 113.3)).toBeCloseTo(targetOffset, 3);
+    // Nudging across the non-integral half-period wraps cleanly within [-period/2, +period/2)
+    const wrapped = nudgeBeatOffset(0.25, 0.05, 113.3);
+    expect(wrapped).toBeLessThan(0);
+    expect(wrapped).toBeCloseTo(0.3 - period113, 3);
+  });
+
+  it("computes beat offset from single, multi-tap, and boundary-straddling taps via circular mean", () => {
+    // Single tap at 10.12s (120 BPM => period 0.5s) => +0.12s
+    expect(computeBeatOffsetFromTaps([10.12], 120)).toBeCloseTo(0.12, 3);
+
+    // Multiple taps with small human jitter around +0.11s
+    expect(
+      computeBeatOffsetFromTaps([10.1, 10.62, 11.11, 11.61], 120),
+    ).toBeCloseTo(0.11, 2);
+
+    // Taps straddling the 0 / period boundary (0.49s and 0.01s) must average to ~0, NOT 0.25
+    expect(
+      computeBeatOffsetFromTaps([10.49, 11.01, 11.49, 12.01], 120),
+    ).toBeCloseTo(0, 3);
+
+    // Taps straddling the ±period/2 boundary (0.24s and 0.76s) => ±0.25s
+    const halfBoundary = computeBeatOffsetFromTaps([10.24, 10.76], 120)!;
+    expect(Math.abs(halfBoundary)).toBeCloseTo(0.25, 2);
+
+    // Empty / invalid inputs return null
+    expect(computeBeatOffsetFromTaps([], 120)).toBeNull();
+    expect(computeBeatOffsetFromTaps([Number.NaN, -1], 120)).toBeNull();
+    expect(computeBeatOffsetFromTaps([1.0], 0)).toBeNull();
+  });
+
+  it("applies beatOffset in AudioSynth beat phase while keeping mute and settle behavior identical", () => {
+    // At 120 BPM (period = 0.5s) with beatOffset = 0.15s:
+    // peak beat (beat === 1) occurs at position = 0.15 + 0.5*k
+    const shifted = new AudioSynth("offset-track");
+    const onBeat = shifted.next(0, true, 0.8, pink, {
+      features: bpm120Features,
+      position: 10.15,
+      beatOffset: 0.15,
+    });
+    expect(onBeat.beat).toBeCloseTo(1, 5);
+
+    const offBeat = new AudioSynth("offset-track").next(0, true, 0.8, pink, {
+      features: bpm120Features,
+      position: 10.15,
+      beatOffset: 0,
+    });
+    expect(offBeat.beat).toBeLessThan(0.25);
+
+    // Negative offset: beatOffset = -0.1s => peak at position = 9.9s (10.0 - 0.1)
+    const negPeak = new AudioSynth("offset-track").next(0, true, 0.8, pink, {
+      features: bpm120Features,
+      position: 9.9,
+      beatOffset: -0.1,
+    });
+    expect(negPeak.beat).toBeCloseTo(1, 5);
+
+    // Muted with non-zero beatOffset still yields beat === 0 and settles identically
+    const mutedSynth = new AudioSynth("offset-track");
+    let frame = mutedSynth.next(1 / 60, true, 0.8, pink, {
+      features: bpm120Features,
+      position: 10.15,
+      beatOffset: 0.15,
+    });
+    for (let i = 0; i < 160; i++) {
+      frame = mutedSynth.next(1 / 60, true, 0.8, pink, {
+        features: bpm120Features,
+        position: 10.15 + i / 60,
+        beatOffset: 0.15,
+        muted: true,
+      });
+    }
+    expect(frame.beat).toBe(0);
+    expect(mutedSynth.isSettled(true, true, 0.8, bpm120Features)).toBe(true);
+  });
+
+  it("keeps reduced-motion single-frame stop behavior unchanged with beatOffset set", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(target: Element) {
+          this.cb(
+            [
+              {
+                target,
+                contentRect: { width: 320, height: 180 },
+              } as ResizeObserverEntry,
+            ],
+            {} as ResizeObserver,
+          );
+        }
+        disconnect() {}
+      },
+    );
+    const noop = () => {};
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      setTransform: noop,
+      save: noop,
+      restore: noop,
+      clearRect: noop,
+      fillRect: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      stroke: noop,
+      roundRect: noop,
+      fill: noop,
+      fillText: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
+    } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: q.includes("prefers-reduced-motion"),
+      addEventListener: noop,
+      removeEventListener: noop,
+    }));
+    const callbacks: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        callbacks.push(cb);
+        return callbacks.length;
+      });
+
+    const el = document.createElement("sonos-visualizer-canvas") as VisualizerCanvas;
+    el.playing = true;
+    el.seed = "reduced-motion-seed";
+    el.position = 10.15;
+    el.beatOffset = 0.15;
+    document.body.append(el);
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(raf).toHaveBeenCalledTimes(1);
+    callbacks.shift()!(16);
+    // Reduced motion draws one frame and does not reschedule a continuous loop
+    expect(raf).toHaveBeenCalledTimes(1);
+    el.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });
