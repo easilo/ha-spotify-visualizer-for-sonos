@@ -8,7 +8,9 @@ In Home Assistant, Sonos and Spotify are split across two integrations: Sonos ex
 
 ## Features
 
-- Full-bleed background audio visualizer (6 presets) with two visual themes: **Album** (colors extracted from cover art) and **Dark Technical** (near-black blueprint grid with chrome/steel accents and monospace labels).
+- Full-bleed background audio visualizer (6 presets) with two built-in visual themes: **Album** (dynamic colors extracted from cover art) and **Dark Technical** (near-black blueprint grid with chrome/steel metallic visualizer rendering across all 6 presets, display & monospace typography).
+- Per-track **Beat sync** (tap-to-sync and fine millisecond nudge in the Appearance overlay, remembered per track ID in `localStorage`) and optional **preset auto-rotate** on track changes.
+- Optional **per-room theme memory** so each Sonos room can keep its own theme while other rooms fall back to your default theme resolution order.
 - Unified Sonos + SpotifyPlus playback state with timeline sync across pauses, resumes, and external Spotify app seeks.
 - Automated Spotify Connect handoff for waking sleeping Sonos speakers, with automatic Sonos local-queue fallback.
 - Spotify search (tracks, albums, artists, playlists), recently played playlists, **Up next** queue viewer, and **Add to queue** for tracks.
@@ -45,19 +47,34 @@ Without librespot auth or `HA Bounce`, already-active Spotify Connect sessions s
 
 ### Themes
 Two visual themes are built in:
-- **`album`** (default): Extracts accent, tint, glow, and visualizer colors from the active cover art.
-- **`dark-technical`**: Near-black blueprint grid with chrome silver display type, monospace technical labels, hairline borders, and a chrome/steel visualizer palette with a subtle low-alpha album-art tint. Display and monospace font subsets are bundled inline for offline LAN dashboards.
-
-![Spotify Sonos Card — Dark Technical theme](docs/screenshot-dark-technical.png)
+- **`album`** (default): Extracts dominant primary, secondary, tint, glow, border, and visualizer colors from the active cover art, keeping white/monochrome covers readable on a dark surface.
+- **`dark-technical`**: Near-black blueprint grid with chrome silver display headings, monospace technical labels, hairline borders, and metallic chrome/steel rendering ported across all six visualizer presets (with subtle low-alpha album-art tinting). Display (`Michroma`) and monospace (`IBM Plex Mono`) font subsets are bundled inline for offline LAN dashboards.
 
 Switch themes live from the **Appearance** overlay in the top bar (saved per browser in `localStorage`), set `theme: dark-technical` in card YAML to choose a default, or configure `theme_select_entity` with an `input_select` helper containing options `album` and `dark-technical` to sync the active theme across tablets.
 
-Resolution order: `theme_select_entity` state → `localStorage` → YAML `theme` → `album` (so Appearance overlay picks persist across reloads even when a YAML default is set).
+To remember a different theme per Sonos room entity, either set `per_room_theme: true` in card YAML or toggle **Remember for \<Room\>** in the Appearance overlay. Rooms without a saved per-room theme fall back to the standard resolution order.
+
+Resolution order: per-room override (when set) → `theme_select_entity` state → `localStorage` → YAML `theme` → `album`. For users who do not use per-room memory, the resolution order is unchanged (`theme_select_entity` → `localStorage` → YAML `theme` → `album`).
 
 ### Visualizer behavior
 Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
 
-The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
+The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, respects `prefers-reduced-motion`, and pauses when the tab is hidden or an overlay is open.
+
+- **Beat sync (per-track phase offset):** Because beat timestamps do not always align with `0:00`, open **Appearance → Beat sync** to tap along with the beat (**Tap on beat**) or fine-tune the phase with the `±25 ms` nudge buttons and millisecond slider. Offsets are normalized within one beat period and persisted per track ID in `localStorage`.
+- **Preset auto-rotate:** Set `visualizer_auto_rotate: true` in card YAML (off by default) to automatically advance to the next visualizer preset on each track change.
+
+## Screenshots
+
+### Album theme
+![Spotify Sonos Card — Album theme](docs/screenshot.png)
+
+![Album theme — all 6 visualizer presets](docs/visualizers-album.png)
+
+### Dark Technical theme
+![Spotify Sonos Card — Dark Technical theme](docs/screenshot-dark-technical.png)
+
+![Dark Technical theme — all 6 metallic visualizer presets](docs/visualizers-dark-technical.png)
 
 ### Spotify Connect handoff and fallback
 When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:
@@ -96,7 +113,9 @@ bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
 # theme: album # album | dark-technical
 # theme_select_entity: input_select.spotify_card_theme
+# per_room_theme: false # remember theme per room entity
 # visualizer_select_entity: input_select.spotify_visualizer_style
+# visualizer_auto_rotate: false # cycle visualizer preset on each track change
 # audio_features_lookup: true
 default_speaker: media_player.living_room_sonos
 poll_interval_seconds: 15
