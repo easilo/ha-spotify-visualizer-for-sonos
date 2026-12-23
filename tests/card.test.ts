@@ -24,7 +24,6 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   localStorage.clear();
-  sessionStorage.clear();
   clearAudioFeaturesCache();
   clearPaletteCache();
   hass = {
@@ -454,6 +453,7 @@ it("clears features on non-Spotify source and skips fetch when audio_features_lo
   });
 
   fetchMock.mockClear();
+  clearAudioFeaturesCache();
   card.setConfig({
     type: "custom:spotify-sonos-card",
     speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
@@ -462,11 +462,15 @@ it("clears features on non-Spotify source and skips fetch when audio_features_lo
     audio_features_lookup: false,
   });
   hass.states[id]!.attributes.source = "Spotify";
-  hass.states[id]!.attributes.media_content_id =
-    "spotify:track:4444444444444444444444";
-  card.hass = { ...hass };
-  await vi.advanceTimersByTimeAsync(0);
-  await card.updateComplete;
+  for (const track of ["3333333333333333333333", "4444444444444444444444"]) {
+    hass.states[id]!.attributes.media_content_id = `spotify:track:${track}`;
+    card.hass = { ...hass };
+    await vi.advanceTimersByTimeAsync(0);
+    await card.updateComplete;
+    expect(root.querySelector("sonos-visualizer-canvas")).toMatchObject({
+      features: null,
+    });
+  }
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

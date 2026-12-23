@@ -57,7 +57,9 @@ Resolution order: `theme_select_entity` state → `localStorage` → YAML `theme
 ### Visualizer behavior
 Set the default with `visualizer_preset`. The `visualizer_select_entity` helper takes priority, followed by the saved browser choice, the configured default and finally `mirrored_bars`. Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
 
-The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
+The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features, playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. The browser keeps up to 200 track IDs and their lookup results in `localStorage` across sessions. The oldest entries are evicted first, and confirmed misses expire after 24 hours. Set `audio_features_lookup: false` to skip both the cache and the lookup.
+
+Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
 
 ### Spotify Connect handoff and fallback
 When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:

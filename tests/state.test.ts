@@ -271,14 +271,22 @@ describe("fetchAudioFeatures", () => {
     speechiness: 0.03,
   };
 
+  const store = new Map<string, string>();
+  const cacheKey = "spotify-sonos-card:audio-features";
+
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    });
+  });
+
   afterEach(() => {
     clearAudioFeaturesCache();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.clear();
-    }
   });
 
   it("parses valid ReccoBeats JSON and caches hits in memory", async () => {
@@ -298,17 +306,7 @@ describe("fetchAudioFeatures", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("uses sessionStorage cache for both hits and cached null misses", async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal("sessionStorage", {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value);
-      },
-      removeItem: (key: string) => {
-        store.delete(key);
-      },
-    });
+  it("uses localStorage for both hits and cached null misses after a reload", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -333,6 +331,69 @@ describe("fetchAudioFeatures", () => {
     clearAudioFeaturesCache();
     expect(await fetchAudioFeatures(missId)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts the oldest result after 200 tracks without touching other HA data", async () => {
+    const id = (n: number) => String(n).padStart(22, "0");
+    store.set("other", "unchanged");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i <= 200; i++) await fetchAudioFeatures(id(i));
+    expect(JSON.parse(store.get(cacheKey)!)).toHaveLength(200);
+    clearAudioFeaturesCache();
+    expect(await fetchAudioFeatures(id(1))).toEqual(sampleFeatures);
+    expect(await fetchAudioFeatures(id(200))).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(201);
+    await fetchAudioFeatures(id(0));
+    expect(fetchMock).toHaveBeenCalledTimes(202);
+    expect(store.get("other")).toBe("unchanged");
+  });
+
+  it("drops expired and malformed rows and shrinks the cache under quota pressure", async () => {
+    store.set(
+      cacheKey,
+      JSON.stringify([
+        ["expired", { value: null, expiresAt: Date.now() - 1 }],
+        ["older", { value: sampleFeatures }],
+        [trackId, { value: { tempo: -1 } }],
+      ]),
+    );
+    const setItem = vi
+      .spyOn(localStorage, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ content: [sampleFeatures] }),
+      }),
+    );
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(setItem).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(setItem.mock.calls[0][1])).toHaveLength(2);
+    expect(JSON.parse(store.get(cacheKey)!)).toEqual([
+      [trackId, { value: sampleFeatures }],
+    ]);
+  });
+
+  it("uses memory when persistent storage is unavailable", async () => {
+    const denied = () => {
+      throw new Error("Disabled");
+    };
+    vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("negative-caches 404 and 200 empty content with a 24h TTL", async () => {
@@ -366,6 +427,7 @@ describe("fetchAudioFeatures", () => {
     expect(await fetchAudioFeatures(idEmpty)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
+    clearAudioFeaturesCache();
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1);
     expect(await fetchAudioFeatures(id404)).toEqual(sampleFeatures);
     expect(await fetchAudioFeatures(idEmpty)).toEqual(sampleFeatures);
