@@ -724,7 +724,9 @@ describe("VisualizerCanvas", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     expect(rafQueue.size).toBe(0);
     observer.notify(true);
+    const pendingFrame = [...rafQueue.keys()];
     observer.notify(true);
+    expect([...rafQueue.keys()]).toEqual(pendingFrame);
     expect(rafQueue.size).toBe(1);
     flushFrame(60000);
     expect(next).toHaveBeenCalledTimes(2);
@@ -738,6 +740,19 @@ describe("VisualizerCanvas", () => {
     await el.updateComplete;
     observer.notify(false);
     observer.notify(true);
+    expect(rafQueue.size).toBe(0);
+    observers[1].notify(true);
+    expect(rafQueue.size).toBe(1);
+  });
+
+  it("disconnects the previous intersection observer when observation restarts", async () => {
+    const observers = mockIntersections();
+    const el = await mountCanvas({ playing: true });
+    triggerResize(300, 150);
+    el.connectedCallback();
+    await el.updateComplete;
+    expect(observers[0].disconnect).toHaveBeenCalledOnce();
+    observers[0].notify(true);
     expect(rafQueue.size).toBe(0);
     observers[1].notify(true);
     expect(rafQueue.size).toBe(1);
@@ -792,6 +807,7 @@ describe("VisualizerCanvas", () => {
     const [observer] = observers;
     observer.notify(true);
     flushFrame(100);
+    observer.notify(true);
     expect(rafQueue.size).toBe(0);
     observer.notify(false);
     el.theme = "dark-technical";

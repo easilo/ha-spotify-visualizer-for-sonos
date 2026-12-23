@@ -196,6 +196,8 @@ export class VisualizerCanvas extends LitElement {
   }
 
   private watchIntersection() {
+    this.intersection?.disconnect();
+    this.intersection = undefined;
     if (typeof IntersectionObserver !== "function") {
       this.inView = true;
       return;

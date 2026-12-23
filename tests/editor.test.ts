@@ -9,6 +9,7 @@ import { validateConfig, type CardConfig, type Hass } from "../src/types";
 import { presets } from "../src/visualizers/registry";
 
 type Form = HTMLElement & {
+  hass: Hass;
   data: Record<string, unknown>;
   schema: {
     name: string;
@@ -42,11 +43,23 @@ async function mount(config: CardConfig) {
     Array.from(root.querySelectorAll<Form>("ha-form")).filter((f) =>
       f.schema.some((field) => field.name === name),
     )[index];
-  async function edit(target: Form, patch: Record<string, unknown>) {
-    expect(target).toHaveProperty("hass", hass);
+  async function edit(
+    target: Form,
+    patch: Record<string, unknown>,
+    cleared: string[] = [],
+  ) {
+    expect(target.hass).toBe(editor.hass);
+    // HA returns the form's fields and omits cleared keys.
+    const value = Object.fromEntries(
+      target.schema
+        .filter(({ name }) => name in target.data)
+        .map(({ name }) => [name, target.data[name]]),
+    );
+    Object.assign(value, patch);
+    for (const name of cleared) delete value[name];
     target.dispatchEvent(
       new CustomEvent("value-changed", {
-        detail: { value: { ...target.data, ...patch } },
+        detail: { value },
       }),
     );
     await editor.updateComplete;
@@ -91,14 +104,133 @@ it("round-trips YAML and HA metadata without changing the input or adding implic
     ...playback,
   };
   expect(changes.at(-1)).toEqual(expected);
-  await edit(form("theme"), {
-    theme_select_entity: undefined,
-    visualizer_select_entity: "",
-  });
+  await edit(form("theme"), {}, [
+    "theme_select_entity",
+    "visualizer_select_entity",
+  ]);
   delete expected.theme_select_entity;
   delete expected.visualizer_select_entity;
   expect(changes.at(-1)).toStrictEqual(expected);
+  await edit(form("poll_interval_seconds"), {}, [
+    "poll_interval_seconds",
+    "bounce_script",
+    "bounce_device_name",
+  ]);
+  delete expected.poll_interval_seconds;
+  delete expected.bounce_script;
+  delete expected.bounce_device_name;
+  expect(changes.at(-1)).toStrictEqual(expected);
+  await edit(form("theme"), {}, ["theme", "visualizer_preset"]);
+  delete expected.theme;
+  delete expected.visualizer_preset;
+  expect(changes.at(-1)).toStrictEqual(expected);
   expect(yaml).toEqual(original);
+});
+
+it.each(["entity_id", "label", "spotify_name"])(
+  "clears a room's %s until repaired and preserves YAML metadata outside the schema",
+  async (field) => {
+    const stub = SpotifySonosCard.getStubConfig();
+    const speaker = { ...stub.speakers[0], extra: { floor: 2 } };
+    const { changes, root, form, edit } = await mount({
+      ...stub,
+      speakers: [speaker],
+    });
+    await edit(form(field), {}, [field]);
+    expect(changes).toHaveLength(0);
+    expect(root.querySelector('[role="alert"]')).toBeTruthy();
+    expect(form(field).data).not.toHaveProperty(field);
+    const replacement = field === "entity_id" ? "media_player.den" : "Den";
+    await edit(form(field), { [field]: replacement });
+    expect(changes[0].speakers).toStrictEqual([
+      { ...speaker, [field]: replacement },
+    ]);
+    expect(changes[0].default_speaker).toBe(changes[0].speakers[0].entity_id);
+  },
+);
+
+it("keeps form data stable across hass updates during an incomplete edit", async () => {
+  const { editor, hass, root, form, edit, changes } = await mount(
+    SpotifySonosCard.getStubConfig(),
+  );
+  await edit(form("label"), {}, ["label"]);
+  const forms = Array.from(root.querySelectorAll<Form>("ha-form"));
+  const data = forms.map((f) => f.data);
+  editor.hass = { ...hass, states: {} };
+  await editor.updateComplete;
+  forms.forEach((f, i) => {
+    expect(f.data).toBe(data[i]);
+    expect(f.hass).toBe(editor.hass);
+  });
+  expect(changes).toHaveLength(0);
+});
+
+it("shows null lookup as enabled, respects false and restores the default on clearing", async () => {
+  const { form, edit, changes } = await mount({
+    ...SpotifySonosCard.getStubConfig(),
+    ...parse("audio_features_lookup: null"),
+  });
+  expect(form("audio_features_lookup").data.audio_features_lookup).toBe(true);
+  await edit(form("audio_features_lookup"), { audio_features_lookup: false });
+  expect(changes[0].audio_features_lookup).toBe(false);
+  await edit(form("audio_features_lookup"), {}, ["audio_features_lookup"]);
+  expect(changes[1]).not.toHaveProperty("audio_features_lookup");
+  expect(form("audio_features_lookup").data.audio_features_lookup).toBe(true);
+});
+
+it("allows replacing a malformed speakers list and repairing a null room", async () => {
+  const stub = SpotifySonosCard.getStubConfig();
+  const { editor, root, form, edit, changes } = await mount({
+    ...stub,
+    ...parse("speakers: invalid"),
+  });
+  expect(root.querySelector("fieldset")).toBeNull();
+  root.querySelector("button")!.click();
+  await editor.updateComplete;
+  await edit(form("entity_id"), { ...stub.speakers[0] });
+  expect(changes.at(-1)).toEqual(stub);
+
+  editor.setConfig({
+    ...stub,
+    speakers: [null, ...stub.speakers],
+  } as unknown as CardConfig);
+  await editor.updateComplete;
+  expect(root.querySelectorAll("fieldset")).toHaveLength(2);
+  const den = {
+    entity_id: "media_player.den",
+    label: "Den",
+    spotify_name: "Den",
+  };
+  await edit(form("entity_id"), den);
+  expect(changes.at(-1)).toEqual({
+    ...stub,
+    speakers: [den, ...stub.speakers],
+  });
+});
+
+it("leaves a mismatched default unselected so the only room can be selected", async () => {
+  const stub = SpotifySonosCard.getStubConfig();
+  const { editor, root, changes } = await mount({
+    ...stub,
+    default_speaker: "media_player.missing",
+  });
+  const radio = root.querySelector("input")!;
+  expect(radio.checked).toBe(false);
+  radio.click();
+  await editor.updateComplete;
+  expect(changes).toEqual([stub]);
+});
+
+it("keeps the selected room when removing an earlier room", async () => {
+  const yaml = parse(readFileSync("ha-config/example-card.yaml", "utf8"));
+  const [first, , last] = yaml.speakers;
+  yaml.default_speaker = last.entity_id;
+  const { editor, root, changes, form } = await mount(yaml);
+  root.querySelectorAll<HTMLButtonElement>("fieldset button")[1].click();
+  await editor.updateComplete;
+  expect(changes[0]).toEqual({ ...yaml, speakers: [first, last] });
+  expect(form("entity_id", 1).data).toEqual(last);
+  expect(root.querySelectorAll("input")[1].checked).toBe(true);
 });
 
 it("edits the stub, changes the default room, and keeps incomplete or duplicate rooms out of the preview", async () => {

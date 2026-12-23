@@ -88,7 +88,28 @@ const playback = [
 ] as const;
 
 const computeLabel = (field: { label: string }) => field.label;
-type FormChange<T> = CustomEvent<{ value: T }>;
+const emptyRoom = (): Speaker => ({
+  entity_id: "",
+  spotify_name: "",
+  label: "",
+});
+type FormChange<T> = CustomEvent<{ value: Partial<T> }>;
+
+// HA omits cleared fields. Only the current form's schema owns those keys.
+function applyForm<T extends object>(
+  original: T,
+  schema: readonly { name: keyof T }[],
+  values: Partial<T>,
+  displayed = original,
+): T {
+  const next = { ...original };
+  for (const { name } of schema) {
+    const value = values[name];
+    if (value == null || value === "") delete next[name];
+    else if (value !== displayed[name]) next[name] = value;
+  }
+  return next;
+}
 
 export class SpotifySonosCardEditor extends LitElement {
   static properties = { hass: { attribute: false } };
@@ -126,27 +147,40 @@ export class SpotifySonosCardEditor extends LitElement {
   `;
   declare hass: Hass;
   private config!: CardConfig;
+  private formData!: CardConfig;
   // Entity IDs can be blank or duplicated while a room is being edited.
-  private defaultIndex = 0;
+  private defaultIndex = -1;
   private error = "";
 
   setConfig(config: CardConfig) {
-    this.config = { ...config, speakers: config.speakers ?? [] };
-    this.defaultIndex = Math.max(
-      0,
-      this.config.speakers.findIndex(
-        (speaker) => speaker.entity_id === config.default_speaker,
-      ),
+    const speakers = Array.isArray(config.speakers)
+      ? config.speakers.map((speaker) =>
+          speaker && typeof speaker === "object" && !Array.isArray(speaker)
+            ? speaker
+            : emptyRoom(),
+        )
+      : [];
+    this.defaultIndex = speakers.findIndex(
+      (speaker) =>
+        speaker.entity_id && speaker.entity_id === config.default_speaker,
     );
+    this.setDraft({ ...config, speakers });
+  }
+
+  private setDraft(config: CardConfig) {
+    this.config = config;
+    // Keep the same data object when only hass changes, including mid-edit.
+    this.formData = {
+      ...config,
+      audio_features_lookup: config.audio_features_lookup !== false,
+    };
     this.error = "";
     this.requestUpdate();
   }
 
   private change(config: CardConfig) {
     // Keep incomplete room edits local until the card can preview them.
-    this.config = config;
-    this.error = "";
-    this.requestUpdate();
+    this.setDraft(config);
     try {
       validateConfig(config);
     } catch (error) {
@@ -163,29 +197,22 @@ export class SpotifySonosCardEditor extends LitElement {
   }
 
   private settings(schema: readonly { name: keyof CardConfig }[]) {
-    const data = { audio_features_lookup: true, ...this.config };
     return html`<ha-form
       .hass=${this.hass}
       .schema=${schema}
-      .data=${data}
+      .data=${this.formData}
       .computeLabel=${computeLabel}
-      @value-changed=${(event: FormChange<CardConfig>) => {
-        const next = { ...this.config };
-        for (const field of schema) {
-          const key = field.name;
-          const value = event.detail.value[key];
-          if (!(key in event.detail.value) || value === data[key]) continue;
-          if (value == null || value === "") delete next[key];
-          else Object.assign(next, { [key]: value });
-        }
-        this.change(next);
-      }}
+      @value-changed=${(event: FormChange<CardConfig>) =>
+        this.change(
+          applyForm(this.config, schema, event.detail.value, this.formData),
+        )}
     ></ha-form>`;
   }
 
   private changeRoom(index: number, speaker?: Speaker) {
     const speakers = [...this.config.speakers];
     if (speaker) {
+      if (!speakers.length) this.defaultIndex = 0;
       speakers[index] = speaker;
     } else {
       speakers.splice(index, 1);
@@ -195,7 +222,7 @@ export class SpotifySonosCardEditor extends LitElement {
     this.change({
       ...this.config,
       speakers,
-      default_speaker: speakers[this.defaultIndex].entity_id,
+      default_speaker: speakers[this.defaultIndex]?.entity_id ?? "",
     });
   }
 
@@ -216,7 +243,10 @@ export class SpotifySonosCardEditor extends LitElement {
               .data=${speaker}
               .computeLabel=${computeLabel}
               @value-changed=${(event: FormChange<Speaker>) =>
-                this.changeRoom(index, { ...speaker, ...event.detail.value })}
+                this.changeRoom(
+                  index,
+                  applyForm(speaker, room, event.detail.value),
+                )}
             ></ha-form>
             <div class="actions">
               <label>
@@ -252,12 +282,7 @@ export class SpotifySonosCardEditor extends LitElement {
       )}
       <button
         type="button"
-        @click=${() =>
-          this.changeRoom(speakers.length, {
-            entity_id: "",
-            spotify_name: "",
-            label: "",
-          })}
+        @click=${() => this.changeRoom(speakers.length, emptyRoom())}
       >
         Add room
       </button>

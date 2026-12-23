@@ -381,6 +381,28 @@ describe("fetchAudioFeatures", () => {
     ]);
   });
 
+  it("stops retrying at zero capacity and retains the new result in memory", async () => {
+    const previous = JSON.stringify(
+      ["one", "two", "three"].map((id) => [id, { value: sampleFeatures }]),
+    );
+    store.set(cacheKey, previous);
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(setItem.mock.calls.map(([, raw]) => JSON.parse(raw).length)).toEqual([
+      4, 2, 1,
+    ]);
+    expect(store.get(cacheKey)).toBe(previous);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("uses memory when persistent storage is unavailable", async () => {
     const denied = () => {
       throw new Error("Disabled");
@@ -394,6 +416,26 @@ describe("fetchAudioFeatures", () => {
     expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
     expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("expires an in-memory miss at 24 hours without reloading", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ content: [sampleFeatures] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toBeNull();
+    store.clear();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 - 1);
+    expect(await fetchAudioFeatures(trackId)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("negative-caches 404 and 200 empty content with a 24h TTL", async () => {
