@@ -4,10 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AudioSynth } from "../src/visualizers/audio-synth";
 import { createPreset, presets } from "../src/visualizers/registry";
 import { classicSpectrum } from "../src/visualizers/presets/classic-spectrum";
+import { equalizerRings } from "../src/visualizers/presets/equalizer-rings";
 import { meshGrid } from "../src/visualizers/presets/mesh-grid";
 import { mirroredBars } from "../src/visualizers/presets/mirrored-bars";
 import { particleDance } from "../src/visualizers/presets/particle-dance";
 import { wavyForm } from "../src/visualizers/presets/wavy-form";
+import { addChromeStops } from "../src/visualizers/presets/chrome";
+import { resolveVisualizerPalette } from "../src/themes/palette";
 import { VisualizerCanvas } from "../src/components/visualizer-canvas";
 import { neutral, pink, scorePalette } from "../src/state/color-extractor";
 it("seeds 64 stable bands and decays to the idle floor", () => {
@@ -738,5 +741,403 @@ describe("VisualizerCanvas", () => {
     flushFrame(135); // 35ms >= 30ms -> draws
     expect(mockCtx.clearRect).toHaveBeenCalledTimes(2);
     el.remove();
+  });
+});
+
+describe("Dark Technical metallic visualizers", () => {
+  const metallicPalette = resolveVisualizerPalette(pink, "dark-technical");
+
+  it.each(presets)(
+    "renders distinct visible pixels in metallic background and preview modes for $id",
+    ({ create }) => {
+      for (const opts of [
+        { background: true, preview: false },
+        { background: false, preview: true },
+      ]) {
+        const synth = new AudioSynth("metallic-track");
+        const frame = synth.next(0.05, true, 0.9, metallicPalette, opts);
+        const albumFrame = { ...frame, palette: pink };
+
+        const metallicCanvas = createCanvas(640, 360);
+        const mCtx = metallicCanvas.getContext("2d");
+        mCtx.scale(2, 2);
+        const metallicPlugin = create();
+        mCtx.save();
+        metallicPlugin.render(
+          mCtx as unknown as CanvasRenderingContext2D,
+          320,
+          180,
+          frame,
+        );
+        mCtx.restore();
+        const mData = mCtx.getImageData(0, 0, 640, 360).data;
+        expect(mData.some((v) => v > 0)).toBe(true);
+
+        const albumCanvas = createCanvas(640, 360);
+        const aCtx = albumCanvas.getContext("2d");
+        aCtx.scale(2, 2);
+        const albumPlugin = create();
+        aCtx.save();
+        albumPlugin.render(
+          aCtx as unknown as CanvasRenderingContext2D,
+          320,
+          180,
+          albumFrame,
+        );
+        aCtx.restore();
+        const aData = aCtx.getImageData(0, 0, 640, 360).data;
+        expect(mData).not.toEqual(aData);
+      }
+    },
+  );
+
+  it.each(presets)(
+    "keeps shadowBlur at 0 in metallic preview and background modes for $id",
+    ({ create }) => {
+      for (const opts of [
+        { preview: true, background: false },
+        { preview: false, background: true },
+      ]) {
+        const shadowValues: number[] = [];
+        let shadowBlurVal = 0;
+        const ctx = {
+          strokeStyle: "",
+          lineWidth: 1,
+          lineCap: "butt",
+          lineJoin: "miter",
+          fillStyle: "",
+          shadowColor: "",
+          globalAlpha: 1,
+          font: "",
+          textAlign: "",
+          globalCompositeOperation: "source-over",
+          get shadowBlur() {
+            return shadowBlurVal;
+          },
+          set shadowBlur(v: number) {
+            shadowBlurVal = v;
+            shadowValues.push(v);
+          },
+          translate: vi.fn(),
+          beginPath: vi.fn(),
+          closePath: vi.fn(),
+          moveTo: vi.fn(),
+          lineTo: vi.fn(),
+          stroke: vi.fn(),
+          fill: vi.fn(),
+          fillRect: vi.fn(),
+          fillText: vi.fn(),
+          arc: vi.fn(),
+          ellipse: vi.fn(),
+          roundRect: vi.fn(),
+          bezierCurveTo: vi.fn(),
+          createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+        } as unknown as CanvasRenderingContext2D;
+
+        const plugin = create();
+        plugin.render(ctx, 320, 180, {
+          time: 1.5,
+          dt: 0.016,
+          isPlaying: true,
+          energy: 0.8,
+          beat: 0.9,
+          bands: new Float32Array(64).fill(0.92),
+          palette: metallicPalette,
+          ...opts,
+        });
+        expect(shadowValues.every((v) => v === 0)).toBe(true);
+      }
+    },
+  );
+
+  it("applies the shared four-stop chrome gradient with specular highlight at 0.62", () => {
+    const stops: Array<[number, string]> = [];
+    const grad = {
+      addColorStop: vi.fn((offset: number, color: string) => {
+        stops.push([offset, color]);
+      }),
+    } as unknown as CanvasGradient;
+
+    addChromeStops(grad);
+    expect(stops).toEqual([
+      [0, "#f2f6f7"],
+      [0.45, "#93a5ad"],
+      [0.62, "#e6edef"],
+      [1, "#46535a"],
+    ]);
+
+    stops.length = 0;
+    addChromeStops(grad, metallicPalette);
+    expect(stops.map(([o]) => o)).toEqual([0, 0.45, 0.62, 1]);
+    for (const [, color] of stops) {
+      expect(color).toMatch(/^#[0-9a-f]{6}$/);
+    }
+  });
+
+  it("renders mirroredBars metallic caps outside bar ends, center hairline, and rounded preview chrome bars", () => {
+    const stops: Array<[number, string]> = [];
+    const fillRects: Array<{ fillStyle: unknown; x: number; y: number; w: number; h: number }> = [];
+    const roundRects: Array<[number, number, number, number]> = [];
+    const grad = {
+      addColorStop: vi.fn((o: number, c: string) => stops.push([o, c])),
+    };
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      fillStyle: "" as unknown,
+      shadowColor: "",
+      shadowBlur: 0,
+      globalAlpha: 1,
+      font: "",
+      textAlign: "",
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      fillText: vi.fn(),
+      createLinearGradient: vi.fn(() => grad),
+      fillRect: vi.fn(function (
+        this: { fillStyle: unknown },
+        x: number,
+        y: number,
+        w: number,
+        h: number,
+      ) {
+        fillRects.push({ fillStyle: this.fillStyle, x, y, w, h });
+      }),
+      roundRect: vi.fn((x: number, y: number, w: number, h: number) => {
+        roundRects.push([x, y, w, h]);
+      }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const bands = new Float32Array(64).fill(0.5);
+    mirroredBars.render(ctx, 320, 200, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.5,
+      beat: 0,
+      bands,
+      palette: metallicPalette,
+      background: true,
+    });
+
+    expect(stops.map(([o]) => o)).toEqual([0, 0.45, 0.62, 1]);
+    const hairline = fillRects.find(
+      (r) => r.fillStyle === "rgba(232, 237, 239, 0.35)" && r.h === 1,
+    );
+    expect(hairline).toBeDefined();
+    expect(hairline!.w).toBe(320);
+
+    const caps = fillRects.filter((r) => r.fillStyle === "#f8fbff" && r.h === 2);
+    expect(caps).toHaveLength(128); // top + bottom 2px caps for all 64 bars
+    const base = 200 * 0.48;
+    const barH = 0.5 * (200 * 0.36);
+    expect(caps[0]!.y + caps[0]!.h).toBeLessThan(base - barH);
+    expect(caps[1]!.y).toBeGreaterThan(base + barH);
+
+    // Preview mode retains rounded bars with chrome gradient
+    stops.length = 0;
+    roundRects.length = 0;
+    mirroredBars.render(ctx, 160, 90, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.5,
+      beat: 0,
+      bands,
+      palette: metallicPalette,
+      preview: true,
+      background: false,
+    });
+    expect(roundRects).toHaveLength(64);
+    expect(stops.map(([o]) => o)).toEqual([0, 0.45, 0.62, 1]);
+  });
+
+  it("renders meshGrid metallic steel-blue middle-row dots only when band > 0.55", () => {
+    const arcs: Array<{ fillStyle: unknown; r: number }> = [];
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      fillStyle: "" as unknown,
+      shadowBlur: 0,
+      globalAlpha: 1,
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      fill: vi.fn(),
+      arc: vi.fn(function (this: { fillStyle: unknown }, _x: number, _y: number, r: number) {
+        arcs.push({ fillStyle: this.fillStyle, r });
+      }),
+    } as unknown as CanvasRenderingContext2D;
+
+    meshGrid.render(ctx, 320, 180, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.2,
+      beat: 0,
+      bands: new Float32Array(64).fill(0.4),
+      palette: metallicPalette,
+    });
+    expect(arcs).toHaveLength(0);
+
+    meshGrid.render(ctx, 320, 180, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.8,
+      beat: 0,
+      bands: new Float32Array(64).fill(0.8),
+      palette: metallicPalette,
+    });
+    const coreDots = arcs.filter((a) => a.fillStyle === "#7fa6c9" && a.r === 2.4);
+    expect(coreDots.length).toBeGreaterThan(0);
+  });
+
+  it("renders equalizerRings metallic with 3 rings, steel-blue middle ring, and center circle + 3px dot", () => {
+    const strokeColors: string[] = [];
+    const arcs: number[] = [];
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      lineCap: "butt",
+      fillStyle: "",
+      shadowBlur: 0,
+      globalAlpha: 1,
+      translate: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(function (this: { strokeStyle: string }) {
+        strokeColors.push(this.strokeStyle);
+      }),
+      fill: vi.fn(),
+      arc: vi.fn((_x: number, _y: number, r: number) => arcs.push(r)),
+    } as unknown as CanvasRenderingContext2D;
+
+    equalizerRings.render(ctx, 300, 200, {
+      time: 2,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.6,
+      beat: 0,
+      bands: new Float32Array(64).fill(0.6),
+      palette: metallicPalette,
+    });
+
+    // 3 * 64 ticks + 1 center circle
+    expect(strokeColors).toHaveLength(193);
+    expect(strokeColors.filter((c) => c === "#7fa6c9")).toHaveLength(64);
+    const R = 0.4 * Math.min(300, 200);
+    expect(arcs).toContain(0.3 * R);
+    expect(arcs).toContain(3);
+  });
+
+  it("keeps metallic particleDance and classicSpectrum per-canvas, resettable, and settleable", () => {
+    const hotFrame = {
+      time: 1,
+      dt: 0.05,
+      isPlaying: true,
+      energy: 0.95,
+      beat: 0.9,
+      bands: new Float32Array(64).fill(0.95),
+      palette: metallicPalette,
+      background: true,
+    };
+    const quietFrame = {
+      ...hotFrame,
+      time: 2,
+      dt: 0.05,
+      isPlaying: false,
+      energy: 0.08,
+      beat: 0,
+      bands: new Float32Array(64).fill(0.08),
+    };
+
+    const renderToData = (
+      plugin: ReturnType<typeof particleDance> | ReturnType<typeof classicSpectrum>,
+      frame = quietFrame,
+    ) => {
+      const c = createCanvas(160, 90);
+      const ctx = c.getContext("2d");
+      plugin.render(ctx as unknown as CanvasRenderingContext2D, 160, 90, frame);
+      return ctx.getImageData(0, 0, 160, 90).data;
+    };
+
+    const tmpCtx = createCanvas(160, 90).getContext(
+      "2d",
+    ) as unknown as CanvasRenderingContext2D;
+
+    // particleDance: independent instances, reset reseeds identically, and settles
+    const pd1 = particleDance();
+    const pd2 = particleDance();
+    for (let i = 0; i < 8; i++) pd1.render(tmpCtx, 160, 90, hotFrame);
+    pd1.render(tmpCtx, 160, 90, quietFrame);
+    expect(pd1.isSettled?.()).toBe(false);
+    for (let i = 0; i < 40; i++) pd1.render(tmpCtx, 160, 90, quietFrame);
+    expect(pd1.isSettled?.()).toBe(true);
+
+    pd1.reset?.();
+    expect(renderToData(pd1)).toEqual(renderToData(pd2));
+
+    // classicSpectrum: metallic peak decay settles and reset matches fresh instance
+    const cs1 = classicSpectrum();
+    const cs2 = classicSpectrum();
+    for (let i = 0; i < 8; i++) cs1.render(tmpCtx, 160, 90, hotFrame);
+    cs1.render(tmpCtx, 160, 90, quietFrame);
+    expect(cs1.isSettled?.()).toBe(false);
+    for (let i = 0; i < 80; i++) cs1.render(tmpCtx, 160, 90, quietFrame);
+    expect(cs1.isSettled?.()).toBe(true);
+
+    cs1.reset?.();
+    expect(renderToData(cs1)).toEqual(renderToData(cs2));
+  });
+
+  it("draws metallic particleDance spokes when v > 0.86 and omits them when calm", () => {
+    const strokeCalls = vi.fn();
+    const ctx = {
+      strokeStyle: "",
+      lineWidth: 0,
+      fillStyle: "",
+      shadowBlur: 0,
+      globalAlpha: 1,
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: strokeCalls,
+      fill: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+
+    const pdCalm = particleDance();
+    pdCalm.render(ctx, 320, 180, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.4,
+      beat: 0,
+      bands: new Float32Array(64).fill(0.4),
+      palette: metallicPalette,
+    });
+    // Only the faint orbit ellipse is stroked
+    expect(strokeCalls).toHaveBeenCalledTimes(1);
+
+    strokeCalls.mockClear();
+    const pdHot = particleDance();
+    pdHot.render(ctx, 320, 180, {
+      time: 1,
+      dt: 0.016,
+      isPlaying: true,
+      energy: 0.95,
+      beat: 0.8,
+      bands: new Float32Array(64).fill(0.95),
+      palette: metallicPalette,
+    });
+    // Faint orbit ellipse + spokes batch
+    expect(strokeCalls).toHaveBeenCalledTimes(2);
   });
 });

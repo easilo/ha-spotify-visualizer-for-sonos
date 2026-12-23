@@ -1,4 +1,7 @@
 import type { VisualizerPlugin } from "../types";
+import { CHROME_HIGHLIGHT, HAIRLINE_SILVER, addChromeStops } from "./chrome";
+
+const METALLIC_CAP_ACCENT = CHROME_HIGHLIGHT;
 
 const gradientCache = new WeakMap<
   CanvasRenderingContext2D,
@@ -46,12 +49,8 @@ export const mirroredBars: VisualizerPlugin = {
       const grad = bg
         ? ctx.createLinearGradient(0, base * 0.15, 0, base * 1.85)
         : ctx.createLinearGradient(0, 0, 0, base);
-      if (metallic && bg) {
-        grad.addColorStop(0, p.secondary);
-        grad.addColorStop(0.24, "#cfd9e4");
-        grad.addColorStop(0.5, p.primary);
-        grad.addColorStop(0.76, "#cfd9e4");
-        grad.addColorStop(1, p.secondary);
+      if (metallic) {
+        addChromeStops(grad, p);
       } else {
         grad.addColorStop(0, p.secondary);
         grad.addColorStop(bg ? 0.5 : 1, p.primary);
@@ -75,16 +74,19 @@ export const mirroredBars: VisualizerPlugin = {
         ctx.fillRect(step * (i + 0.2), base - barH, step * 0.6, barH * 2);
       }
       if (metallic) {
-        const capH = 3;
-        ctx.fillStyle = p.secondary;
+        const capH = 2;
+        const capGap = 2;
+        ctx.fillStyle = METALLIC_CAP_ACCENT;
         for (let i = 0; i < 64; i++) {
+          if (bands[i] <= 0.02) continue;
           const barH = Math.max(2, bands[i] * maxHalf);
-          if (barH <= capH) continue;
           const x = step * (i + 0.2);
           const bw = step * 0.6;
-          ctx.fillRect(x, base - barH, bw, capH);
-          ctx.fillRect(x, base + barH - capH, bw, capH);
+          ctx.fillRect(x, base - barH - capGap - capH, bw, capH);
+          ctx.fillRect(x, base + barH + capGap, bw, capH);
         }
+        ctx.fillStyle = HAIRLINE_SILVER;
+        ctx.fillRect(0, base - 0.5, w, 1);
       }
       return;
     }
@@ -100,9 +102,24 @@ export const mirroredBars: VisualizerPlugin = {
       );
     }
     ctx.shadowColor = p.glow;
-    ctx.shadowBlur = preview ? 0 : 8;
+    ctx.shadowBlur = preview || metallic ? 0 : 8;
     ctx.fill();
     ctx.shadowBlur = 0;
+    if (metallic) {
+      const capH = 2;
+      const capGap = 2;
+      ctx.fillStyle = METALLIC_CAP_ACCENT;
+      for (let i = 0; i < 64; i++) {
+        if (bands[i] <= 0.02) continue;
+        const barH = Math.max(1, bands[i] * base);
+        const capY = base - barH - capGap - capH;
+        if (capY < 0) continue;
+        ctx.fillRect(step * (i + 0.17), capY, step * 0.66, capH);
+      }
+      ctx.fillStyle = HAIRLINE_SILVER;
+      ctx.fillRect(0, base - 0.5, w, 1);
+      ctx.fillStyle = cached.grad;
+    }
     ctx.globalAlpha = 0.26;
     for (let i = 0; i < 64; i++)
       ctx.fillRect(

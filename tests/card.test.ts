@@ -1445,6 +1445,7 @@ it("applies default album theme, respects YAML theme, and switches live via Appe
   expect(root.querySelector("ha-card")!.getAttribute("data-theme")).toBe(
     "dark-technical",
   );
+  expect(document.getElementById("spotify-sonos-card-fonts")).toBeTruthy();
   expect(root.querySelector("dialog")).toBeTruthy();
   expect(localStorage.getItem("spotify-sonos-card:theme")).toBe("dark-technical");
   expect(callService).toHaveBeenCalledWith("input_select", "select_option", {

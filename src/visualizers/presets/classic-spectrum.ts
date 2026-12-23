@@ -1,4 +1,11 @@
 import type { VisualizerPlugin } from "../types";
+import { CHROME_HIGHLIGHT, HAIRLINE_SILVER, STEEL_BLUE } from "./chrome";
+
+const METALLIC_TOP_ACCENT = STEEL_BLUE;
+const SILVER_LIGHT = "#d8e1e6";
+const SILVER_DARK = "#8f9fa8";
+const TOP_SEGMENT_INDEX = 13;
+
 export function classicSpectrum(): VisualizerPlugin {
   const peaks = new Float32Array(32);
   const levels = new Float32Array(32);
@@ -16,6 +23,49 @@ export function classicSpectrum(): VisualizerPlugin {
     },
     label: "Classic Spectrum",
     render(ctx, w, h, f) {
+      if (f.palette.metallic) {
+        const cols = 32;
+        const rows = 20;
+        const padX = f.preview ? 4 : Math.max(8, w * 0.02);
+        const top = f.background ? h * 0.14 : 6;
+        const bottom = f.background ? h * 0.86 : h - 4;
+        const dx = (w - padX * 2) / cols;
+        const barW = Math.max(1, dx * 0.74);
+        const segStep = Math.max(2, (bottom - top) / rows);
+        const segH = Math.max(1.5, segStep * 0.68);
+        ctx.shadowBlur = 0;
+        for (let i = 0; i < cols; i++) {
+          const band = (f.bands[i * 2] + f.bands[i * 2 + 1]) * 0.5;
+          const level = Math.round(band * (rows - 1));
+          levels[i] = level;
+          peaks[i] = Math.max(level, peaks[i] - f.dt * 7);
+          const x = padX + i * dx + (dx - barW) * 0.5;
+          for (let j = 0; j < level; j++) {
+            const y = bottom - (j + 1) * segStep + (segStep - segH);
+            if (j >= TOP_SEGMENT_INDEX) {
+              ctx.fillStyle = METALLIC_TOP_ACCENT;
+              ctx.globalAlpha = j % 2 === 0 ? 0.95 : 0.72;
+            } else {
+              ctx.fillStyle = j % 2 === 0 ? SILVER_LIGHT : SILVER_DARK;
+              ctx.globalAlpha = 0.88;
+            }
+            ctx.fillRect(x, y, barW, segH);
+          }
+          if (peaks[i] > 0.2) {
+            const peakY = Math.max(
+              top,
+              Math.min(bottom - 2, bottom - peaks[i] * segStep - 2),
+            );
+            ctx.globalAlpha = 0.96;
+            ctx.fillStyle = CHROME_HIGHLIGHT;
+            ctx.fillRect(x, peakY, barW, 2);
+          }
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = HAIRLINE_SILVER;
+        ctx.fillRect(0, bottom + 1, w, 1);
+        return;
+      }
       const dx = w / 32,
         dy = h / 20;
       for (let i = 0; i < 32; i++) {

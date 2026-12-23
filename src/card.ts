@@ -109,6 +109,7 @@ export class SpotifySonosCard extends LitElement {
   private sleepEnds = new Map<string, number>();
   private themeOverride?: ThemeId;
   private lastThemeHelperEntity?: Entity;
+  private activeTheme: ThemeId = "album";
   private kiosk = new KioskController(this, () => {
     if (this.panel) this.close();
     this.menuOpen = false;
@@ -975,6 +976,9 @@ export class SpotifySonosCard extends LitElement {
   }
 
   protected willUpdate() {
+    if (this.config && this.hass) {
+      this.activeTheme = this.resolveTheme();
+    }
     if (!this.isConnected || !this.config || !this.hass) {
       this.snapshot = undefined;
       return;
@@ -995,6 +999,16 @@ export class SpotifySonosCard extends LitElement {
     this.updateTimeline(p);
     void this.maybeRefreshMetadata(p, now);
     if (p.mode === "idle" && !p.unavailable) this.ensureQuickPlay();
+  }
+
+  protected override updated() {
+    if (!this.config || !this.hass) return;
+    if (this.dataset.theme !== this.activeTheme) {
+      this.dataset.theme = this.activeTheme;
+    }
+    if (this.activeTheme === "dark-technical") {
+      ensureDarkTechnicalFonts();
+    }
   }
 
   private resetTimeline() {
@@ -1110,9 +1124,7 @@ export class SpotifySonosCard extends LitElement {
     const now = Date.now();
     const p = this.snapshot ?? this.computeState(now);
     const preset = presetId(this.hass, this.config.visualizer_select_entity);
-    const theme = this.resolveTheme();
-    if (this.dataset.theme !== theme) this.dataset.theme = theme;
-    if (theme === "dark-technical") ensureDarkTechnicalFonts();
+    const theme = this.activeTheme;
     return html`<ha-card
       data-theme=${theme}
       class=${this.kiosk.active ? "kiosk" : nothing}
