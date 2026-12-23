@@ -1,4 +1,5 @@
 import { isThemeId, type ThemeId } from "./themes/registry";
+import { presets } from "./visualizers/registry";
 
 export type { ThemeId };
 
@@ -12,6 +13,7 @@ export interface CardConfig {
   spotifyplus_entity: string;
   bounce_script?: string;
   bounce_device_name?: string;
+  visualizer_preset?: string;
   visualizer_select_entity?: string;
   theme?: ThemeId;
   theme_select_entity?: string;
@@ -59,6 +61,11 @@ export function validateConfig(config: CardConfig) {
       !config.bounce_device_name.trim())
   )
     throw Error("Invalid bounce_device_name.");
+  if (
+    config.visualizer_preset !== undefined &&
+    !presets.some((p) => p.id === config.visualizer_preset)
+  )
+    throw Error("Invalid visualizer_preset.");
   if (
     config.visualizer_select_entity &&
     !/^input_select\.[a-z0-9_]+$/.test(config.visualizer_select_entity)

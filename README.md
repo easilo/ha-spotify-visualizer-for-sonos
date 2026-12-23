@@ -55,7 +55,7 @@ Switch themes live from the **Appearance** overlay in the top bar (saved per bro
 Resolution order: `theme_select_entity` state → `localStorage` → YAML `theme` → `album` (so Appearance overlay picks persist across reloads even when a YAML default is set).
 
 ### Visualizer behavior
-Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
+Set the default with `visualizer_preset`. The `visualizer_select_entity` helper takes priority, followed by the saved browser choice, the configured default and finally `mirrored_bars`. Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
 
 The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, and pauses when the tab is hidden or a popup is open.
 
@@ -87,7 +87,9 @@ Merge the `spotify_play_on_sonos` entry from [ha-config/scripts.yaml](ha-config/
 Note: Home Assistant's UI Script Editor flattens YAML anchors on save; edit `scripts.yaml` in a file editor if you want to keep comments and anchors intact.
 
 ### 3. Add the card to a dashboard
-Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual dashboard card and replace the entity IDs and Spotify Connect speaker names with yours. Include every Sonos speaker that can act as a group coordinator. For a wall tablet, place the card in a Panel view.
+In dashboard edit mode, choose **Add card → Spotify Sonos Card**. Select your SpotifyPlus player and add each Sonos room with its player, exact Spotify Connect name and display label. Mark one room as the default. The editor also lets you set appearance defaults, helpers, audio feature lookup, queue polling and bounce settings.
+
+For YAML configuration, copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual dashboard card and replace the entity IDs and Spotify Connect speaker names with yours. Include every Sonos speaker that can act as a group coordinator. For a wall tablet, place the card in a Panel view.
 
 ```yaml
 type: custom:spotify-sonos-card
@@ -96,6 +98,7 @@ bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
 # theme: album # album | dark-technical
 # theme_select_entity: input_select.spotify_card_theme
+# visualizer_preset: mirrored_bars
 # visualizer_select_entity: input_select.spotify_visualizer_style
 # audio_features_lookup: true
 default_speaker: media_player.living_room_sonos

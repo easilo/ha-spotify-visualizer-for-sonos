@@ -24,11 +24,13 @@ export function save(keyName: string, value: string) {
     /* Storage may be disabled in a kiosk. */
   }
 }
-export function presetId(hass: Hass, helper?: string) {
+export function presetId(hass: Hass, helper?: string, configPreset?: string) {
   const global = helper && hass.states[helper]?.state;
+  const local = read("preset");
   return (
     presets.find((p) => p.id === global)?.id ??
-    presets.find((p) => p.id === read("preset"))?.id ??
+    presets.find((p) => p.id === local)?.id ??
+    presets.find((p) => p.id === configPreset)?.id ??
     presets[0].id
   );
 }

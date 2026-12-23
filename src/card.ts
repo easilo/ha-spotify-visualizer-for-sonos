@@ -133,6 +133,10 @@ export class SpotifySonosCard extends LitElement {
     rawUpdated: string;
   };
 
+  static getConfigElement() {
+    return document.createElement("spotify-sonos-card-editor");
+  }
+
   static getStubConfig(): CardConfig {
     return {
       type: "custom:spotify-sonos-card",
@@ -1123,7 +1127,11 @@ export class SpotifySonosCard extends LitElement {
     if (!this.config || !this.hass) return nothing;
     const now = Date.now();
     const p = this.snapshot ?? this.computeState(now);
-    const preset = presetId(this.hass, this.config.visualizer_select_entity);
+    const preset = presetId(
+      this.hass,
+      this.config.visualizer_select_entity,
+      this.config.visualizer_preset,
+    );
     const theme = this.activeTheme;
     return html`<ha-card
       data-theme=${theme}
