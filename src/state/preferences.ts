@@ -24,6 +24,13 @@ export function save(keyName: string, value: string) {
     /* Storage may be disabled in a kiosk. */
   }
 }
+export function remove(keyName: string) {
+  try {
+    localStorage.removeItem(key + keyName);
+  } catch {
+    /* Storage may be disabled in a kiosk. */
+  }
+}
 export function presetId(hass: Hass, helper?: string) {
   const global = helper && hass.states[helper]?.state;
   return (
@@ -274,26 +281,54 @@ export function migrateBeatOffset(fromKey: string, toKey: string) {
 }
 
 const AUTO_ROTATE_CLAIM_KEY = "auto-rotate-claim";
+const AUTO_ROTATE_CLAIM_TTL_MS = 10_000;
 
 interface AutoRotateClaim {
   coordinator: string;
   trackId?: string;
   fallbackKey?: string;
   preset: string;
+  at: number;
 }
 
-function readAutoRotateClaims(): Record<string, AutoRotateClaim> {
+function readAutoRotateClaims(now = Date.now()): Record<string, AutoRotateClaim> {
   const raw = read(AUTO_ROTATE_CLAIM_KEY);
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, AutoRotateClaim>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
     }
+    const out: Record<string, AutoRotateClaim> = {};
+    for (const [scope, entry] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      if (!entry || typeof entry !== "object") continue;
+      const claim = entry as Partial<AutoRotateClaim>;
+      if (
+        typeof claim.coordinator === "string" &&
+        typeof claim.preset === "string" &&
+        typeof claim.at === "number" &&
+        Number.isFinite(claim.at) &&
+        now >= claim.at &&
+        now - claim.at < AUTO_ROTATE_CLAIM_TTL_MS
+      ) {
+        out[scope] = {
+          coordinator: claim.coordinator,
+          trackId: typeof claim.trackId === "string" ? claim.trackId : undefined,
+          fallbackKey:
+            typeof claim.fallbackKey === "string"
+              ? claim.fallbackKey
+              : undefined,
+          preset: claim.preset,
+          at: claim.at,
+        };
+      }
+    }
+    return out;
   } catch {
     return {};
   }
-  return {};
 }
 
 function claimMatchesTrack(
@@ -312,12 +347,32 @@ function claimMatchesTrack(
   );
 }
 
+export function clearAutoRotateClaim(
+  scope: string,
+  coordinator: string,
+  onlyIfDifferentFrom?: { trackId?: string; fallbackKey?: string },
+  now = Date.now(),
+) {
+  const map = readAutoRotateClaims(now);
+  const existing = map[scope];
+  if (!existing || existing.coordinator !== coordinator) return;
+  if (
+    onlyIfDifferentFrom &&
+    claimMatchesTrack(existing, coordinator, onlyIfDifferentFrom)
+  ) {
+    return;
+  }
+  delete map[scope];
+  save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
+}
+
 export function upgradeAutoRotateClaim(
   scope: string,
   coordinator: string,
   track: { trackId?: string; fallbackKey?: string },
+  now = Date.now(),
 ) {
-  const map = readAutoRotateClaims();
+  const map = readAutoRotateClaims(now);
   const existing = map[scope];
   if (!claimMatchesTrack(existing, coordinator, track) || !existing) return;
   const nextTrackId = existing.trackId ?? track.trackId;
@@ -341,8 +396,9 @@ export function claimAutoRotate(
   coordinator: string,
   track: { trackId?: string; fallbackKey?: string },
   computeNext: () => string,
+  now = Date.now(),
 ): { claimed: boolean; preset: string } {
-  const map = readAutoRotateClaims();
+  const map = readAutoRotateClaims(now);
   const existing = map[scope];
   if (
     claimMatchesTrack(existing, coordinator, track) &&
@@ -371,6 +427,7 @@ export function claimAutoRotate(
     trackId: track.trackId,
     fallbackKey: track.fallbackKey,
     preset,
+    at: now,
   };
   save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
   return { claimed: true, preset };

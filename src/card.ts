@@ -26,15 +26,19 @@ import {
 import { SpotifyService } from "./state/spotify-service";
 import {
   claimAutoRotate,
+  clearAutoRotateClaim,
   clearBeatOffset,
   clearRoomTheme,
   migrateBeatOffset,
   presetId,
+  read as readPref,
   readBeatOffset,
   readRecentPlaylists,
   readRoomTheme,
   readSleepEnds,
   recordRecentPlaylist,
+  remove as removePref,
+  save as savePref,
   saveBeatOffset,
   saveRoomTheme,
   saveSleepEnds,
@@ -1029,10 +1033,19 @@ export class SpotifySonosCard extends LitElement {
     return presetId(this.hass, helper);
   }
 
+  private restorePref(keyName: string, expected: string, prev: string | null) {
+    if (readPref(keyName) !== expected) return;
+    if (prev === null) removePref(keyName);
+    else savePref(keyName, prev);
+  }
+
   private maybeAutoRotatePreset(p: Playback) {
     if (!this.config.visualizer_auto_rotate) return;
+    const helper = this.config.visualizer_select_entity;
+    const scope = helper ? `helper:${helper}` : "local";
     if (p.mode === "idle") {
       this.lastAutoRotateTrack = undefined;
+      clearAutoRotateClaim(scope, p.room.coordinator);
       return;
     }
     const curr: TrackIdentity = {
@@ -1042,6 +1055,7 @@ export class SpotifySonosCard extends LitElement {
     if (!curr.trackId && !curr.fallbackKey) return;
     if (!this.lastAutoRotateTrack) {
       this.lastAutoRotateTrack = curr;
+      clearAutoRotateClaim(scope, p.room.coordinator, curr);
       return;
     }
     if (isSameTrackIdentity(this.lastAutoRotateTrack, curr)) {
@@ -1049,8 +1063,6 @@ export class SpotifySonosCard extends LitElement {
         trackId: curr.trackId ?? this.lastAutoRotateTrack.trackId,
         fallbackKey: curr.fallbackKey ?? this.lastAutoRotateTrack.fallbackKey,
       };
-      const helper = this.config.visualizer_select_entity;
-      const scope = helper ? `helper:${helper}` : "local";
       upgradeAutoRotateClaim(
         scope,
         p.room.coordinator,
@@ -1059,18 +1071,21 @@ export class SpotifySonosCard extends LitElement {
       return;
     }
     this.lastAutoRotateTrack = curr;
-    const helper = this.config.visualizer_select_entity;
-    const scope = helper ? `helper:${helper}` : "local";
     const claim = claimAutoRotate(scope, p.room.coordinator, curr, () =>
       nextPresetId(this.resolvePreset()),
     );
     if (!claim.claimed) return;
     const next = claim.preset;
     const session = this.session;
+    const prevLocalPreset = helper ? readPref("preset") : null;
     if (helper) {
       this.presetOverride = next;
     }
     void selectPreset(this.hass, next, helper).catch(() => {
+      if (helper) {
+        this.restorePref("preset", next, prevLocalPreset);
+        clearAutoRotateClaim(scope, p.room.coordinator);
+      }
       if (this.session === session && this.presetOverride === next) {
         this.presetOverride = undefined;
         this.requestUpdate();
@@ -1190,20 +1205,21 @@ export class SpotifySonosCard extends LitElement {
             this.themeOverride = id;
             this.requestUpdate();
             const session = this.session;
+            const themeHelper = this.config.theme_select_entity;
+            const prevLocalTheme = themeHelper ? readPref("theme") : null;
             return this.run(
               "theme",
               async () => {
                 try {
-                  await selectTheme(
-                    this.hass,
-                    id,
-                    this.config.theme_select_entity,
-                  );
+                  await selectTheme(this.hass, id, themeHelper);
                 } catch (e) {
+                  if (themeHelper) {
+                    this.restorePref("theme", id, prevLocalTheme);
+                  }
                   if (
                     this.session === session &&
                     this.themeOverride === id &&
-                    this.config.theme_select_entity
+                    themeHelper
                   ) {
                     this.themeOverride = undefined;
                   }
@@ -1215,7 +1231,9 @@ export class SpotifySonosCard extends LitElement {
           },
           (id) => {
             const session = this.session;
-            if (this.config.visualizer_select_entity) {
+            const presetHelper = this.config.visualizer_select_entity;
+            const prevLocalPreset = presetHelper ? readPref("preset") : null;
+            if (presetHelper) {
               this.presetOverride = id;
               this.requestUpdate();
             }
@@ -1223,13 +1241,12 @@ export class SpotifySonosCard extends LitElement {
               "preset",
               async () => {
                 try {
-                  await selectPreset(
-                    this.hass,
-                    id,
-                    this.config.visualizer_select_entity,
-                  );
+                  await selectPreset(this.hass, id, presetHelper);
                   if (this.session === session) this.close();
                 } catch (e) {
+                  if (presetHelper) {
+                    this.restorePref("preset", id, prevLocalPreset);
+                  }
                   if (
                     this.session === session &&
                     this.presetOverride === id

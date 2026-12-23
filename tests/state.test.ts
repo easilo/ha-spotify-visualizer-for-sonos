@@ -12,6 +12,7 @@ import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
   claimAutoRotate,
+  clearAutoRotateClaim,
   clearBeatOffset,
   clearRoomTheme,
   migrateBeatOffset,
@@ -1134,9 +1135,61 @@ it("deduplicates shared auto-rotate claims across cards including late trackId u
       () => "mesh_grid",
     );
     expect(next).toEqual({ claimed: true, preset: "mesh_grid" });
+
+    // Claims expire after the dedupe TTL window so later repeats can rotate again
+    const later = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "equalizer_rings",
+      Date.now() + 15_000,
+    );
+    expect(later).toEqual({ claimed: true, preset: "equalizer_rings" });
+
+    // Clearing claim on idle/anchor allows immediate repeat sequence without waiting for TTL
+    clearAutoRotateClaim("local", "media_player.den");
+    const afterClear = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "wavy_form",
+    );
+    expect(afterClear).toEqual({ claimed: true, preset: "wavy_form" });
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps reused Sonos stream URLs distinct by title while treating track-specific Spotify URIs as stable", () => {
+  const attrs = hass.states[a]!.attributes;
+  attrs.source = "Radio";
+  attrs.media_content_id = "x-sonosapi-stream:s25111?sid=254";
+  attrs.media_title = "First Song";
+  const first = playback(hass, config, a, time);
+
+  attrs.media_artist = "Band One";
+  const enriched = playback(hass, config, a, time);
+  expect(enriched.fallbackTrackKey).toBe(first.fallbackTrackKey);
+
+  attrs.media_title = "Second Song";
+  const second = playback(hass, config, a, time);
+  expect(second.fallbackTrackKey).not.toBe(first.fallbackTrackKey);
+  expect(second.fallbackTrackKey).toBe(
+    "x-sonosapi-stream:s25111?sid=254|second song",
+  );
+
+  // Track-specific URI (such as demo spotify:track:0) stays stable across title changes
+  attrs.source = "Spotify";
+  attrs.media_content_id = "spotify:track:0";
+  attrs.media_title = "Neon Tides";
+  const demoTrack = playback(hass, config, a, time);
+  expect(demoTrack.fallbackTrackKey).toBe("spotify:track:0");
 });
 
 it("cycles presets cleanly in nextPresetId", () => {

@@ -10,6 +10,9 @@ function normalizeTitle(title?: string) {
     .toLowerCase();
 }
 
+const TRACK_SPECIFIC_URI_RE =
+  /^(?:x-sonos-spotify:)?spotify(?::|%3a)track(?::|%3a)[A-Za-z0-9_-]+(?:[?#].*)?$/i;
+
 export function playback(
   hass: Hass,
   config: CardConfig,
@@ -104,11 +107,11 @@ export function playback(
           sameTrack ? metadata?.media_content_id : undefined,
         );
   const trimmedContent = content.trim();
-  const isQueuePointer = /^x-rincon-queue:/i.test(trimmedContent);
+  const isTrackSpecificUri = TRACK_SPECIFIC_URI_RE.test(trimmedContent);
   const fallbackTrackKey =
     mode === "idle"
       ? undefined
-      : trimmedContent && !isQueuePointer
+      : isTrackSpecificUri
         ? trimmedContent
         : sonosTitle
           ? `${trimmedContent}|${sonosTitle}`

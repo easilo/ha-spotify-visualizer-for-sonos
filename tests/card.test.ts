@@ -6,6 +6,10 @@ import { SpotifySonosCard as SpotifySonosCardClass } from "../src/card";
 import type { Hass } from "../src/types";
 import { presetId, selectPreset } from "../src/state/preferences";
 import {
+  computeBeatOffsetFromTaps,
+  formatBeatOffsetMs,
+} from "../src/visualizers/beat-sync";
+import {
   clearPaletteCache,
   extractPalette,
   isCrossOrigin,
@@ -2169,6 +2173,9 @@ it("migrates fallback beat offset and active taps when trackId and audio feature
   expect(Object.keys(migratedStored)).toEqual([resolvedTrackId]);
 
   // Delayed ReccoBeats features resolve at 128 BPM (non-integral half-period 234.375 ms)
+  const beforeFeatureOffset = JSON.parse(
+    localStorage.getItem("spotify-sonos-card:beat-offsets")!,
+  )[resolvedTrackId] as number;
   resolveFeatures({
     ok: true,
     status: 200,
@@ -2188,8 +2195,21 @@ it("migrates fallback beat offset and active taps when trackId and audio feature
   await vi.advanceTimersByTimeAsync(0);
   await card.updateComplete;
 
-  // Active taps recomputed with 128 BPM and 3rd tap continues the same sequence
+  // Active taps immediately recompute at 128 BPM BEFORE any further tap
+  const expectedRecomputed = computeBeatOffsetFromTaps([10.1, 10.6], 128)!;
+  expect(expectedRecomputed).not.toBe(beforeFeatureOffset);
   expect(root.querySelector(".beat-readout small")!.textContent).toBe("128 BPM");
+  expect(readout()).toBe(formatBeatOffsetMs(expectedRecomputed));
+  expect(
+    JSON.parse(localStorage.getItem("spotify-sonos-card:beat-offsets")!),
+  ).toEqual({ [resolvedTrackId]: expectedRecomputed });
+  expect(
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      beatOffset: number;
+    }).beatOffset,
+  ).toBeCloseTo(expectedRecomputed, 3);
+
+  // 3rd tap continues the same migrated tap sequence
   const period128 = 60 / 128;
   vi.setSystemTime(baseTime + Math.round(100 + 2 * period128 * 1000));
   tapBtn().click();
@@ -2255,7 +2275,7 @@ it("clears optimistic preset override when visualizer_select_entity write reject
   await card.updateComplete;
   expect(canvasPreset()).toBe("mirrored_bars");
 
-  // Auto-rotate helper write fails -> must revert from optimistic classic_spectrum back to helper state
+  // Auto-rotate helper write fails -> must revert from optimistic classic_spectrum AND not persist rejected preset
   callService.mockImplementation(async (domain) => {
     if (domain === "input_select") throw new Error("helper write failed");
   });
@@ -2279,12 +2299,211 @@ it("clears optimistic preset override when visualizer_select_entity write reject
   await vi.advanceTimersByTimeAsync(0);
   await card.updateComplete;
   expect(canvasPreset()).toBe("mirrored_bars");
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBeNull();
 
-  // Manual preset click helper write fails -> must revert from optimistic mesh_grid back to helper state
+  // Manual preset click helper write fails -> must revert AND not resurface if helper goes unavailable
   button("Appearance").click();
   await card.updateComplete;
   root.querySelectorAll<HTMLButtonElement>(".previews button")[2]!.click();
   await vi.advanceTimersByTimeAsync(0);
   await card.updateComplete;
   expect(canvasPreset()).toBe("mirrored_bars");
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBeNull();
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "unavailable", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+});
+
+it("rotates A -> B -> idle -> A -> B properly, separates reused stream URLs, anchors on speaker switch, and rolls back failed theme helper writes", async () => {
+  const trackA = "1111111111111111111111";
+  const trackB = "2222222222222222222222";
+  const trackC = "3333333333333333333333";
+  const kitchen = "media_player.kitchen";
+  const canvasPreset = () =>
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      preset: string;
+    }).preset;
+
+  const setTrack = (
+    entity: string,
+    attrs: Record<string, unknown>,
+    state = "playing",
+  ) => {
+    hass = {
+      ...hass,
+      states: {
+        ...hass.states,
+        [entity]: { state, attributes: { volume_level: 0.5, ...attrs } },
+      },
+    };
+    card.hass = hass;
+  };
+
+  // 1. Exact sequence: A -> B -> idle -> A -> B must rotate on BOTH A -> B transitions
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    visualizer_auto_rotate: true,
+  });
+  setTrack(id, {
+    source: "Spotify",
+    media_content_id: `spotify:track:${trackA}`,
+    media_title: "Song A",
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+
+  // First A -> B rotates mirrored_bars -> classic_spectrum
+  setTrack(id, {
+    source: "Spotify",
+    media_content_id: `spotify:track:${trackB}`,
+    media_title: "Song B",
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("classic_spectrum");
+
+  // B -> idle does not rotate
+  setTrack(id, {}, "idle");
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("classic_spectrum");
+
+  // idle -> A reanchors without rotating
+  setTrack(id, {
+    source: "Spotify",
+    media_content_id: `spotify:track:${trackA}`,
+    media_title: "Song A",
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("classic_spectrum");
+
+  // Second A -> B MUST rotate classic_spectrum -> mesh_grid (not suppressed by stale B claim)
+  setTrack(id, {
+    source: "Spotify",
+    media_content_id: `spotify:track:${trackB}`,
+    media_title: "Song B",
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mesh_grid");
+
+  // 2. Reused Sonos stream URL: distinct titles rotate and keep beat offsets isolated
+  setTrack(id, {
+    source: "Radio",
+    media_content_id: "x-sonosapi-stream:s25111?sid=254",
+    media_title: "Stream Track 1",
+    media_duration: 180,
+    media_position: 10,
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("equalizer_rings");
+
+  button("Appearance").click();
+  await card.updateComplete;
+  button("Nudge beat later").click();
+  await card.updateComplete;
+  expect(root.querySelector(".beat-readout strong")!.textContent).toBe("+25 ms");
+  button("Close").click();
+  await card.updateComplete;
+
+  setTrack(id, {
+    source: "Radio",
+    media_content_id: "x-sonosapi-stream:s25111?sid=254",
+    media_title: "Stream Track 2",
+    media_duration: 180,
+    media_position: 10,
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("wavy_form");
+  expect(
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      beatOffset: number;
+    }).beatOffset,
+  ).toBe(0);
+
+  // 3. Speaker switch anchors on target speaker's track without rotating, then rotates on next track change
+  setTrack(kitchen, {
+    source: "Spotify",
+    group_members: [kitchen],
+    media_content_id: `spotify:track:${trackA}`,
+    media_title: "Kitchen Song A",
+  });
+  await card.updateComplete;
+  button("Speakers & groups").click();
+  await card.updateComplete;
+  const kitchenBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".room > button:first-child"),
+  ).find((b) => b.textContent?.includes("Kitchen"))!;
+  kitchenBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  // Switching from Den (Stream Track 2) to Kitchen (Kitchen Song A) must anchor without rotating
+  expect(canvasPreset()).toBe("wavy_form");
+
+  // Kitchen changing Song A -> Song C rotates once: wavy_form -> particle_dance
+  setTrack(kitchen, {
+    source: "Spotify",
+    group_members: [kitchen],
+    media_content_id: `spotify:track:${trackC}`,
+    media_title: "Kitchen Song C",
+  });
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("particle_dance");
+
+  // 4. Failed theme_select_entity write rolls back optimistic override AND localStorage so rejected theme never resurfaces
+  const themeHelper = "input_select.theme_fail";
+  localStorage.clear();
+  callService.mockImplementation(async (domain) => {
+    if (domain === "input_select") throw new Error("theme helper failed");
+  });
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [themeHelper]: { state: "album", attributes: {} },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    theme_select_entity: themeHelper,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  button("Appearance").click();
+  await card.updateComplete;
+  root.querySelectorAll<HTMLButtonElement>(".theme-option")[1]!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBeNull();
+
+  // Even when helper later goes unavailable, the rejected dark-technical theme does NOT resurface
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [themeHelper]: { state: "unavailable", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
 });
