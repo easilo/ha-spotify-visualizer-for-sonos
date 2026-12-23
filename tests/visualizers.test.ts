@@ -523,6 +523,27 @@ describe("VisualizerCanvas", () => {
     );
   }
 
+  function mockIntersections() {
+    class Observer {
+      observe = vi.fn();
+      disconnect = vi.fn();
+      constructor(private callback: IntersectionObserverCallback) {
+        observers.push(this);
+      }
+      notify(...states: boolean[]) {
+        this.callback(
+          states.map(
+            (isIntersecting) => ({ isIntersecting }) as IntersectionObserverEntry,
+          ),
+          this as unknown as IntersectionObserver,
+        );
+      }
+    }
+    const observers: Observer[] = [];
+    vi.stubGlobal("IntersectionObserver", Observer);
+    return observers;
+  }
+
   async function mountCanvas(
     props: Partial<VisualizerCanvas> = {},
   ): Promise<VisualizerCanvas> {
@@ -537,6 +558,8 @@ describe("VisualizerCanvas", () => {
   }
 
   beforeEach(() => {
+    // Exercise the fallback without viewport observation unless mocked below.
+    vi.stubGlobal("IntersectionObserver", undefined);
     nextRafId = 1;
     rafQueue = new Map();
     resizeCallback = null;
@@ -589,6 +612,7 @@ describe("VisualizerCanvas", () => {
     globalThis.cancelAnimationFrame = origCancelRaf;
     window.cancelAnimationFrame = origCancelRaf;
     globalThis.ResizeObserver = origResizeObserver;
+    vi.unstubAllGlobals();
     window.matchMedia = origMatchMedia;
     if (origDpr) {
       Object.defineProperty(window, "devicePixelRatio", origDpr);
@@ -683,6 +707,154 @@ describe("VisualizerCanvas", () => {
     await rmEl.updateComplete;
     expect(rafQueue.size).toBe(1);
     flushFrame(1100);
+    expect(mockCtx.save).toHaveBeenCalledTimes(2);
+    expect(rafQueue.size).toBe(0);
+  });
+
+  it("pauses offscreen through resizes and updates, then resumes once with a fresh clock", async () => {
+    const observers = mockIntersections();
+    const next = vi.spyOn(AudioSynth.prototype, "next");
+    const el = await mountCanvas({ playing: true, background: true });
+    const [observer] = observers;
+    expect(observer.observe).toHaveBeenCalledWith(el);
+    triggerResize(300, 150);
+    observer.notify(false);
+    expect(rafQueue.size).toBe(0);
+    observer.notify(true);
+    flushFrame(100);
+    expect(rafQueue.size).toBe(1);
+
+    observer.notify(true, false);
+    expect(rafQueue.size).toBe(0);
+    triggerResize(400, 200);
+    el.seed = "new-track";
+    el.position = 38;
+    await el.updateComplete;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(rafQueue.size).toBe(0);
+    observer.notify(true);
+    const pendingFrame = [...rafQueue.keys()];
+    observer.notify(true);
+    expect([...rafQueue.keys()]).toEqual(pendingFrame);
+    expect(rafQueue.size).toBe(1);
+    flushFrame(60000);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(next.mock.calls[1][0]).toBeCloseTo(1 / 60);
+    expect(next.mock.calls[1][4]?.position).toBe(38);
+    expect(rafQueue.size).toBe(1);
+    el.remove();
+    expect(observer.disconnect).toHaveBeenCalledOnce();
+    expect(rafQueue.size).toBe(0);
+    document.body.append(el);
+    await el.updateComplete;
+    observer.notify(false);
+    observer.notify(true);
+    expect(rafQueue.size).toBe(0);
+    observers[1].notify(true);
+    expect(rafQueue.size).toBe(1);
+  });
+
+  it("disconnects the previous intersection observer when observation restarts", async () => {
+    const observers = mockIntersections();
+    const el = await mountCanvas({ playing: true });
+    triggerResize(300, 150);
+    el.connectedCallback();
+    await el.updateComplete;
+    expect(observers[0].disconnect).toHaveBeenCalledOnce();
+    observers[0].notify(true);
+    expect(rafQueue.size).toBe(0);
+    observers[1].notify(true);
+    expect(rafQueue.size).toBe(1);
+  });
+
+  it("waits for both the tab and viewport to be visible and respects popup suspension", async () => {
+    const observers = mockIntersections();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const el = await mountCanvas({ playing: true });
+    triggerResize(300, 150);
+    const [observer] = observers;
+    observer.notify(true);
+    expect(rafQueue.size).toBe(0);
+    observer.notify(false);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(rafQueue.size).toBe(0);
+    el.suspended = true;
+    await el.updateComplete;
+    observer.notify(true);
+    expect(rafQueue.size).toBe(0);
+    el.suspended = false;
+    await el.updateComplete;
+    expect(rafQueue.size).toBe(1);
+  });
+
+  it("settles after returning muted and restarts on unmute", async () => {
+    const observers = mockIntersections();
+    const el = await mountCanvas({ playing: true });
+    triggerResize(300, 150);
+    const [observer] = observers;
+    observer.notify(true);
+    flushFrame(100);
+    observer.notify(false);
+    el.muted = true;
+    await el.updateComplete;
+    expect(rafQueue.size).toBe(0);
+    observer.notify(true);
+    expect(rafQueue.size).toBe(1);
+    for (let i = 0; i < 200 && rafQueue.size; i++) flushFrame(2000 + i * 17);
+    expect(rafQueue.size).toBe(0);
+    el.muted = false;
+    await el.updateComplete;
+    expect(rafQueue.size).toBe(1);
+  });
+
+  it("draws one reduced-motion frame with the latest beat offset when visible", async () => {
+    const observers = mockIntersections();
+    const next = vi.spyOn(AudioSynth.prototype, "next");
+    reducedMotion = true;
+    const el = await mountCanvas({
+      playing: true,
+      seed: "reduced-motion-seed",
+      position: 10.15,
+      beatOffset: 0.15,
+    });
+    triggerResize(320, 180);
+    expect(rafQueue.size).toBe(0);
+    const [observer] = observers;
+    observer.notify(true);
+    expect(rafQueue.size).toBe(1);
+    flushFrame(16);
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][4]?.beatOffset).toBe(0.15);
+    expect(rafQueue.size).toBe(0);
+
+    observer.notify(false);
+    el.beatOffset = -0.1;
+    await el.updateComplete;
+    expect(rafQueue.size).toBe(0);
+    observer.notify(true);
+    flushFrame(2000);
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(next.mock.calls[1][4]?.beatOffset).toBe(-0.1);
+    expect(rafQueue.size).toBe(0);
+  });
+
+  it("draws only one reduced-motion frame when a preview returns to view", async () => {
+    const observers = mockIntersections();
+    reducedMotion = true;
+    const el = await mountCanvas({ playing: true, preview: true });
+    triggerResize(160, 90);
+    const [observer] = observers;
+    observer.notify(true);
+    flushFrame(100);
+    observer.notify(true);
+    expect(rafQueue.size).toBe(0);
+    observer.notify(false);
+    el.theme = "dark-technical";
+    await el.updateComplete;
+    expect(rafQueue.size).toBe(0);
+    observer.notify(true);
+    flushFrame(2000);
     expect(mockCtx.save).toHaveBeenCalledTimes(2);
     expect(rafQueue.size).toBe(0);
   });
@@ -1557,70 +1729,5 @@ describe("beat phase offset math and AudioSynth integration", () => {
     }
     expect(frame.beat).toBe(0);
     expect(mutedSynth.isSettled(true, true, 0.8, bpm120Features)).toBe(true);
-  });
-
-  it("keeps reduced-motion single-frame stop behavior unchanged with beatOffset set", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(private cb: ResizeObserverCallback) {}
-        observe(target: Element) {
-          this.cb(
-            [
-              {
-                target,
-                contentRect: { width: 320, height: 180 },
-              } as ResizeObserverEntry,
-            ],
-            {} as ResizeObserver,
-          );
-        }
-        disconnect() {}
-      },
-    );
-    const noop = () => {};
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
-      setTransform: noop,
-      save: noop,
-      restore: noop,
-      clearRect: noop,
-      fillRect: noop,
-      beginPath: noop,
-      moveTo: noop,
-      lineTo: noop,
-      stroke: noop,
-      roundRect: noop,
-      fill: noop,
-      fillText: noop,
-      createLinearGradient: () => ({ addColorStop: noop }),
-    } as unknown as CanvasRenderingContext2D);
-    vi.stubGlobal("matchMedia", (q: string) => ({
-      matches: q.includes("prefers-reduced-motion"),
-      addEventListener: noop,
-      removeEventListener: noop,
-    }));
-    const callbacks: FrameRequestCallback[] = [];
-    const raf = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((cb) => {
-        callbacks.push(cb);
-        return callbacks.length;
-      });
-
-    const el = document.createElement("sonos-visualizer-canvas") as VisualizerCanvas;
-    el.playing = true;
-    el.seed = "reduced-motion-seed";
-    el.position = 10.15;
-    el.beatOffset = 0.15;
-    document.body.append(el);
-    await el.updateComplete;
-    await Promise.resolve();
-    expect(raf).toHaveBeenCalledTimes(1);
-    callbacks.shift()!(16);
-    // Reduced motion draws one frame and does not reschedule a continuous loop
-    expect(raf).toHaveBeenCalledTimes(1);
-    el.remove();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
   });
 });

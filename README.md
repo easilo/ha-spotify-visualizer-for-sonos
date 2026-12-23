@@ -11,6 +11,8 @@ In Home Assistant, Sonos and Spotify are split across two integrations: Sonos ex
 - Full-bleed background audio visualizer (6 presets) with two built-in visual themes: **Album** (dynamic colors extracted from cover art) and **Dark Technical** (near-black blueprint grid with chrome/steel metallic visualizer rendering across all 6 presets, display & monospace typography).
 - Per-track **Beat sync** (tap-to-sync and fine millisecond nudge in the Appearance overlay, remembered per track ID in `localStorage`) and optional **preset auto-rotate** on track changes.
 - Optional **per-room theme memory** so each Sonos room can keep its own theme while other rooms fall back to your default theme resolution order.
+- A **visual card editor** for setting up players, rooms, appearance, and playback in Home Assistant.
+- A **persistent ReccoBeats cache** that reuses track features across sessions. The visualizer also **pauses offscreen** to save work on busy dashboards.
 - Unified Sonos + SpotifyPlus playback state with timeline sync across pauses, resumes, and external Spotify app seeks.
 - Automated Spotify Connect handoff for waking sleeping Sonos speakers, with automatic Sonos local-queue fallback.
 - Spotify search (tracks, albums, artists, playlists), recently played playlists, **Up next** queue viewer, and **Add to queue** for tracks.
@@ -52,17 +54,31 @@ Two visual themes are built in:
 
 Switch themes live from the **Appearance** overlay in the top bar (saved per browser in `localStorage`), set `theme: dark-technical` in card YAML to choose a default, or configure `theme_select_entity` with an `input_select` helper containing options `album` and `dark-technical` to sync the active theme across tablets.
 
-To remember a different theme per Sonos room entity, either set `per_room_theme: true` in card YAML or toggle **Remember for \<Room\>** in the Appearance overlay. Rooms without a saved per-room theme fall back to the standard resolution order.
+The card editor's **Theme memory** setting controls how the card saves theme changes in this browser.
 
-Resolution order: per-room override (when set) → `theme_select_entity` state → `localStorage` → YAML `theme` → `album`. For users who do not use per-room memory, the resolution order is unchanged (`theme_select_entity` → `localStorage` → YAML `theme` → `album`).
+- **Choose in Appearance** (default, omit `per_room_theme`) lets you toggle **Remember for &lt;Room&gt;** in each room.
+- **Remember per room** (`per_room_theme: true`) saves changes for the selected Sonos room. Select **Use default** to clear its saved theme.
+- **Use one theme for all rooms** (`per_room_theme: false`) ignores room choices and hides the toggle.
+
+A saved room theme takes priority when enabled. Otherwise the card checks the `theme_select_entity` helper, the browser's saved theme, and the configured `theme`, in that order. The fallback is `album`.
 
 ### Visualizer behavior
-Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
+Set the default with `visualizer_preset`. The `visualizer_select_entity` helper takes priority, followed by the saved browser choice, the configured default and finally `mirrored_bars`. Six presets are included: `mirrored_bars`, `classic_spectrum`, `mesh_grid`, `equalizer_rings`, `wavy_form`, and `particle_dance`.
 
-The visualizer does not use a microphone or capture audio. It synthesizes 64 frequency bands from the track's ReccoBeats audio features (cached in `sessionStorage`), playback position, and volume, falling back to a track-seeded pattern when a track is unindexed or offline. Animation settles to a flat line when muted or at zero volume, respects `prefers-reduced-motion`, and pauses when the tab is hidden or an overlay is open.
+The visualizer synthesizes 64 frequency bands from ReccoBeats track features, playback position, and volume. It uses a track-seeded pattern when offline or when a track is unindexed. It never captures audio or uses a microphone.
 
-- **Beat sync (per-track phase offset):** Because beat timestamps do not always align with `0:00`, open **Appearance → Beat sync** to tap along with the beat (**Tap on beat**) or fine-tune the phase with the `±25 ms` nudge buttons and millisecond slider. Offsets are normalized within one beat period and persisted per track ID in `localStorage`.
-- **Preset auto-rotate:** Set `visualizer_auto_rotate: true` in card YAML (off by default) to automatically advance to the next visualizer preset on each track change.
+- **Beat sync** lets you align the pulse with the music. Open **Appearance → Beat sync** and tap **Tap on beat** several times. Fine-tune with the ±25 ms buttons or the slider. The browser saves the offset for each track in `localStorage`.
+- **Preset auto-rotate** advances to the next preset on each track change. Enable **Rotate visualizer preset on track change** in the editor or set `visualizer_auto_rotate: true`. It is off by default.
+- **Persistent cache** keeps up to 200 track IDs and their ReccoBeats results in `localStorage` across sessions. The oldest entries are evicted first. Confirmed misses expire after 24 hours. Set `audio_features_lookup: false` to skip both the cache and the lookup.
+- **Offscreen pause** stops animation when the visualizer scrolls out of view and resumes it when visible. The background also pauses when the tab is hidden or a popup is open. Muting or setting volume to zero settles the animation to a flat line. Reduced motion shows a static frame.
+
+### Spotify Connect handoff and fallback
+When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:
+1. **Already active:** Starts the track, album, artist, or playlist directly on Sonos.
+2. **Cold start (sleeping speaker):** Starts playback on the muted `HA Bounce` receiver, verifies the requested URI is playing, and transfers the session to the Sonos coordinator.
+3. **Fallback:** If verification fails for a track, album, or playlist, the script pauses `HA Bounce` and queues the Spotify URI directly on Sonos (`sonos_local_queue`), showing an amber `Local Queue` badge. Artist URIs retry Spotify Connect directly because Sonos share links do not support artist contexts.
+
+When Sonos is playing a non-Spotify source (such as TV/HDMI or AirPlay), the card switches to Sonos transport controls and disables Spotify-only actions (**Up next**, **Shuffle**, **Repeat**).
 
 ## Screenshots
 
@@ -75,14 +91,6 @@ The visualizer does not use a microphone or capture audio. It synthesizes 64 fre
 ![Spotify Sonos Card — Dark Technical theme](docs/screenshot-dark-technical.png)
 
 ![Dark Technical theme — all 6 metallic visualizer presets](docs/visualizers-dark-technical.png)
-
-### Spotify Connect handoff and fallback
-When you start playback from the card, `script.spotify_play_on_sonos` checks whether the target Sonos coordinator is already the active Spotify Connect device:
-1. **Already active:** Starts the track, album, artist, or playlist directly on Sonos.
-2. **Cold start (sleeping speaker):** Starts playback on the muted `HA Bounce` receiver, verifies the requested URI is playing, and transfers the session to the Sonos coordinator.
-3. **Fallback:** If verification fails for a track, album, or playlist, the script pauses `HA Bounce` and queues the Spotify URI directly on Sonos (`sonos_local_queue`), showing an amber `Local Queue` badge. Artist URIs retry Spotify Connect directly because Sonos share links do not support artist contexts.
-
-When Sonos is playing a non-Spotify source (such as TV/HDMI or AirPlay), the card switches to Sonos transport controls and disables Spotify-only actions (**Up next**, **Shuffle**, **Repeat**).
 
 ## Installation
 
@@ -104,7 +112,9 @@ Merge the `spotify_play_on_sonos` entry from [ha-config/scripts.yaml](ha-config/
 Note: Home Assistant's UI Script Editor flattens YAML anchors on save; edit `scripts.yaml` in a file editor if you want to keep comments and anchors intact.
 
 ### 3. Add the card to a dashboard
-Copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual dashboard card and replace the entity IDs and Spotify Connect speaker names with yours. Include every Sonos speaker that can act as a group coordinator. For a wall tablet, place the card in a Panel view.
+In dashboard edit mode, choose **Add card → Spotify Sonos Card**. Select your SpotifyPlus player and add each Sonos room with its player, exact Spotify Connect name and display label. Mark one room as the default. Under **Appearance**, choose a default theme and visualizer preset, set theme memory, enable auto-rotate, or select helpers. Under **Playback**, configure audio feature lookup, queue polling, and bounce settings.
+
+For YAML configuration, copy [ha-config/example-card.yaml](ha-config/example-card.yaml) into a manual dashboard card and replace the entity IDs and Spotify Connect speaker names with yours. Include every Sonos speaker that can act as a group coordinator. For a wall tablet, place the card in a Panel view.
 
 ```yaml
 type: custom:spotify-sonos-card
@@ -113,7 +123,8 @@ bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
 # theme: album # album | dark-technical
 # theme_select_entity: input_select.spotify_card_theme
-# per_room_theme: false # remember theme per room entity
+# per_room_theme: true # omit to choose in Appearance, false for global only
+# visualizer_preset: mirrored_bars
 # visualizer_select_entity: input_select.spotify_visualizer_style
 # visualizer_auto_rotate: false # cycle visualizer preset on each track change
 # audio_features_lookup: true

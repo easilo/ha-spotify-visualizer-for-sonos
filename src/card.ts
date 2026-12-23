@@ -180,6 +180,10 @@ export class SpotifySonosCard extends LitElement {
     rawUpdated: string;
   };
 
+  static getConfigElement() {
+    return document.createElement("spotify-sonos-card-editor");
+  }
+
   static getStubConfig(): CardConfig {
     return {
       type: "custom:spotify-sonos-card",
@@ -1030,7 +1034,7 @@ export class SpotifySonosCard extends LitElement {
       this.lastPresetHelperEntity = helperEntity;
     }
     if (this.presetOverride) return this.presetOverride;
-    return presetId(this.hass, helper);
+    return presetId(this.hass, helper, this.config.visualizer_preset);
   }
 
   private restorePref(keyName: string, expected: string, prev: string | null) {
