@@ -26,17 +26,21 @@ import {
 import { SpotifyService } from "./state/spotify-service";
 import {
   clearBeatOffset,
+  clearRoomTheme,
   presetId,
   readBeatOffset,
   readRecentPlaylists,
+  readRoomTheme,
   readSleepEnds,
   recordRecentPlaylist,
   saveBeatOffset,
+  saveRoomTheme,
   saveSleepEnds,
   selectPreset,
   selectTheme,
   themeId,
 } from "./state/preferences";
+import { nextPresetId } from "./visualizers/registry";
 import {
   computeBeatOffsetFromTaps,
   normalizeBeatOffset,
@@ -121,6 +125,10 @@ export class SpotifySonosCard extends LitElement {
   private themeOverride?: ThemeId;
   private lastThemeHelperEntity?: Entity;
   private activeTheme: ThemeId = "album";
+  private roomThemeMode = false;
+  private presetOverride?: string;
+  private lastPresetHelperEntity?: Entity;
+  private lastAutoRotateSeed?: string;
   private beatTapTrack?: string;
   private beatTapPositions: number[] = [];
   private lastBeatTapAt = 0;
@@ -194,6 +202,10 @@ export class SpotifySonosCard extends LitElement {
     this.sleepEnds = readSleepEnds();
     this.themeOverride = undefined;
     this.lastThemeHelperEntity = undefined;
+    this.roomThemeMode = false;
+    this.presetOverride = undefined;
+    this.lastPresetHelperEntity = undefined;
+    this.lastAutoRotateSeed = undefined;
     this.metadataRefresh.clear();
     this.pendingMetadataTitle = undefined;
     this.resetBeatTaps();
@@ -767,6 +779,9 @@ export class SpotifySonosCard extends LitElement {
       this.media.clear();
       this.target = id;
       this.snapshot = undefined;
+      this.themeOverride = undefined;
+      this.roomThemeMode = false;
+      this.lastAutoRotateSeed = undefined;
       this.metadataRefresh.clear();
       this.pendingMetadataTitle = undefined;
       this.resetBeatTaps();
@@ -924,6 +939,41 @@ export class SpotifySonosCard extends LitElement {
     this.requestUpdate();
   };
 
+  private resolvePreset(): string {
+    const helper = this.config.visualizer_select_entity;
+    const helperEntity = helper ? this.hass.states[helper] : undefined;
+    if (helper && helperEntity !== this.lastPresetHelperEntity) {
+      if (this.lastPresetHelperEntity !== undefined) {
+        this.presetOverride = undefined;
+      }
+      this.lastPresetHelperEntity = helperEntity;
+    }
+    if (this.presetOverride) return this.presetOverride;
+    return presetId(this.hass, helper);
+  }
+
+  private maybeAutoRotatePreset(p: Playback) {
+    if (!this.config.visualizer_auto_rotate) return;
+    if (p.mode === "idle") return;
+    const seed = p.seed.replace(/\|/g, "").trim() ? p.seed : undefined;
+    if (!seed) return;
+    if (this.lastAutoRotateSeed === undefined) {
+      this.lastAutoRotateSeed = seed;
+      return;
+    }
+    if (seed === this.lastAutoRotateSeed) return;
+    this.lastAutoRotateSeed = seed;
+    const next = nextPresetId(this.resolvePreset());
+    if (this.config.visualizer_select_entity) {
+      this.presetOverride = next;
+    }
+    void selectPreset(
+      this.hass,
+      next,
+      this.config.visualizer_select_entity,
+    ).catch(() => {});
+  }
+
   private resolveTheme(): ThemeId {
     const helper = this.config.theme_select_entity;
     const helperEntity = helper ? this.hass.states[helper] : undefined;
@@ -933,8 +983,12 @@ export class SpotifySonosCard extends LitElement {
       }
       this.lastThemeHelperEntity = helperEntity;
     }
-    if (this.themeOverride) return this.themeOverride;
-    return themeId(this.hass, helper, this.config.theme);
+    const roomEntity =
+      this.config.per_room_theme === false ? undefined : this.target;
+    if (this.themeOverride && (!roomEntity || !readRoomTheme(roomEntity))) {
+      return this.themeOverride;
+    }
+    return themeId(this.hass, helper, this.config.theme, roomEntity);
   }
 
   private overlay(p: Playback, preset: string, theme: ThemeId) {
@@ -1010,11 +1064,25 @@ export class SpotifySonosCard extends LitElement {
           beatKey && this.beatTapTrack === beatKey
             ? this.beatTapPositions.length
             : 0;
+        const perRoomAllowed = this.config.per_room_theme !== false;
+        const lockedToRoom = this.config.per_room_theme === true;
+        const hasRoomOverride = perRoomAllowed && !!readRoomTheme(this.target);
+        const savePerRoom =
+          lockedToRoom || (perRoomAllowed && (this.roomThemeMode || hasRoomOverride));
+        const roomLabel =
+          this.config.speakers.find((s) => s.entity_id === this.target)?.label ??
+          p.label;
         return appearanceOverlay(
           theme,
           preset,
           this.media.palette,
           (id) => {
+            if (savePerRoom) {
+              saveRoomTheme(this.target, id);
+              this.themeOverride = undefined;
+              this.requestUpdate();
+              return;
+            }
             this.themeOverride = id;
             this.requestUpdate();
             return this.run(
@@ -1025,6 +1093,10 @@ export class SpotifySonosCard extends LitElement {
           },
           (id) => {
             const session = this.session;
+            if (this.config.visualizer_select_entity) {
+              this.presetOverride = id;
+              this.requestUpdate();
+            }
             return this.run(
               "preset",
               async () => {
@@ -1049,6 +1121,31 @@ export class SpotifySonosCard extends LitElement {
             onSetOffset: this.setBeatSyncOffset,
             onReset: this.resetBeatSync,
           },
+          perRoomAllowed
+            ? {
+                roomLabel,
+                enabled: savePerRoom,
+                hasOverride: hasRoomOverride,
+                lockedToRoom,
+                onToggle: (enabled) => {
+                  this.roomThemeMode = enabled;
+                  if (enabled) {
+                    saveRoomTheme(this.target, this.activeTheme);
+                    this.themeOverride = undefined;
+                  } else {
+                    clearRoomTheme(this.target);
+                    this.themeOverride = undefined;
+                  }
+                  this.requestUpdate();
+                },
+                onClear: () => {
+                  clearRoomTheme(this.target);
+                  this.themeOverride = undefined;
+                  this.requestUpdate();
+                },
+              }
+            : undefined,
+          !!this.config.visualizer_auto_rotate,
         );
       }
       case "sleep":
@@ -1117,6 +1214,7 @@ export class SpotifySonosCard extends LitElement {
     if (this.beatTapTrack && this.beatTapTrack !== this.beatTrackKey(p)) {
       this.resetBeatTaps();
     }
+    this.maybeAutoRotatePreset(p);
     this.updateTimeline(p);
     void this.maybeRefreshMetadata(p, now);
     if (p.mode === "idle" && !p.unavailable) this.ensureQuickPlay();
@@ -1244,7 +1342,7 @@ export class SpotifySonosCard extends LitElement {
     if (!this.config || !this.hass) return nothing;
     const now = Date.now();
     const p = this.snapshot ?? this.computeState(now);
-    const preset = presetId(this.hass, this.config.visualizer_select_entity);
+    const preset = this.resolvePreset();
     const theme = this.activeTheme;
     const beatKey = this.beatTrackKey(p);
     const beatOffset = beatKey ? readBeatOffset(beatKey) : 0;

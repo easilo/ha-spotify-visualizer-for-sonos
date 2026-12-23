@@ -18,6 +18,15 @@ export interface BeatSyncControls {
   onReset: () => void;
 }
 
+export interface RoomThemeControls {
+  roomLabel: string;
+  enabled: boolean;
+  hasOverride: boolean;
+  lockedToRoom: boolean;
+  onToggle: (enabled: boolean) => void;
+  onClear: () => void;
+}
+
 const NUDGE_STEP_MS = 25;
 
 export function appearanceOverlay(
@@ -27,6 +36,8 @@ export function appearanceOverlay(
   onSelectTheme: (id: ThemeId) => void,
   onSelectPreset: (id: string) => void,
   beatSync?: BeatSyncControls,
+  roomTheme?: RoomThemeControls,
+  autoRotate = false,
 ) {
   const halfPeriodMs = beatSync
     ? Math.max(50, Math.round(30000 / Math.max(55, beatSync.bpm)))
@@ -54,7 +65,40 @@ export function appearanceOverlay(
         </button>`,
       )}
     </div>
-    <h4 class="section-label">Visualizer</h4>
+    ${
+      roomTheme
+        ? html`<div class="room-theme-bar">
+            ${
+              roomTheme.lockedToRoom
+                ? html`<span class="room-theme-status">
+                      Saved per room · ${roomTheme.roomLabel}
+                    </span>
+                    <button
+                      class="room-theme-clear"
+                      ?disabled=${!roomTheme.hasOverride}
+                      @click=${() => roomTheme.onClear()}
+                    >
+                      Use default
+                    </button>`
+                : html`<button
+                    class="room-theme-toggle"
+                    aria-pressed=${roomTheme.enabled}
+                    @click=${() => roomTheme.onToggle(!roomTheme.enabled)}
+                  >
+                    Remember for ${roomTheme.roomLabel}
+                  </button>`
+            }
+          </div>`
+        : nothing
+    }
+    <h4 class="section-label section-label-row">
+      <span>Visualizer</span>
+      ${
+        autoRotate
+          ? html`<span class="auto-rotate-tag">Auto-rotate on track</span>`
+          : nothing
+      }
+    </h4>
     <div class="previews">
       ${presets.map(
         (p) =>

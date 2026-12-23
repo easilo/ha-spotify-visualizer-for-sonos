@@ -12,13 +12,17 @@ import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
   clearBeatOffset,
+  clearRoomTheme,
   read as readPref,
   readBeatOffset,
+  readRoomTheme,
   saveBeatOffset,
+  saveRoomTheme,
   selectPreset,
   selectTheme,
   themeId,
 } from "../src/state/preferences";
+import { nextPresetId, presets } from "../src/visualizers/registry";
 import { resolveVisualizerPalette } from "../src/themes/palette";
 import {
   command,
@@ -926,6 +930,25 @@ it("validates theme and theme_select_entity config fields", () => {
   expect(() =>
     validateConfig({ ...config, theme_select_entity: "" }),
   ).toThrow("Invalid theme_select_entity.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: true,
+      per_room_theme: true,
+    }),
+  ).not.toThrow();
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: "yes" as unknown as boolean,
+    }),
+  ).toThrow("visualizer_auto_rotate must be a boolean.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      per_room_theme: "yes" as unknown as boolean,
+    }),
+  ).toThrow("per_room_theme must be a boolean.");
 });
 
 it("resolves themeId in order: helper > localStorage > config > default, falling through invalid values", async () => {
@@ -1037,6 +1060,58 @@ it("persists, updates, clears, and bounds per-track beat offsets in localStorage
     expect(readBeatOffset("track-4")).toBe(0);
     expect(readBeatOffset("track-5")).toBe(0.05);
     expect(readBeatOffset("track-204")).toBe(0.05);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("cycles presets cleanly in nextPresetId", () => {
+  expect(nextPresetId(presets[0]!.id)).toBe(presets[1]!.id);
+  expect(nextPresetId(presets[presets.length - 1]!.id)).toBe(presets[0]!.id);
+  expect(nextPresetId("unknown_preset")).toBe(presets[0]!.id);
+});
+
+it("resolves per-room themes while falling back to existing resolution order for other rooms", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const helper = "input_select.card_theme";
+    const living = "media_player.living_room_sonos";
+    const kitchen = "media_player.kitchen_sonos";
+
+    // Without any per-room entry, resolution matches existing order identically
+    expect(themeId(hass, helper, "dark-technical", living)).toBe(
+      "dark-technical",
+    );
+    storage.set("spotify-sonos-card:theme", "album");
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    hass.states[helper] = { state: "dark-technical", attributes: {} };
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Saving a per-room theme overrides only that room; other rooms fall back to existing order
+    saveRoomTheme(living, "album");
+    expect(readRoomTheme(living)).toBe("album");
+    expect(readRoomTheme(kitchen)).toBeUndefined();
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    expect(themeId(hass, helper, "album", kitchen)).toBe("dark-technical");
+
+    // Omitting roomEntity preserves existing 3-arg resolution
+    expect(themeId(hass, helper, "album")).toBe("dark-technical");
+
+    // Clearing the per-room theme restores existing resolution order
+    clearRoomTheme(living);
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Corrupted room-themes JSON falls back cleanly
+    storage.set("spotify-sonos-card:room-themes", "{corrupt");
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, undefined, "dark-technical", living)).toBe("album");
   } finally {
     vi.unstubAllGlobals();
   }

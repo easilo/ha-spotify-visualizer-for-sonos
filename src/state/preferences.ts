@@ -44,11 +44,56 @@ export async function selectPreset(hass: Hass, id: string, helper?: string) {
   }
 }
 
+const ROOM_THEMES_KEY = "room-themes";
+
+function readRoomThemeMap(): Record<string, ThemeId> {
+  const raw = read(ROOM_THEMES_KEY);
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: Record<string, ThemeId> = {};
+    for (const [room, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (room && isThemeId(val)) out[room] = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function readRoomTheme(roomEntity?: string): ThemeId | undefined {
+  if (!roomEntity) return undefined;
+  return readRoomThemeMap()[roomEntity];
+}
+
+export function saveRoomTheme(roomEntity: string, id: ThemeId) {
+  if (!roomEntity || !isThemeId(id)) return;
+  const map = readRoomThemeMap();
+  map[roomEntity] = id;
+  save(ROOM_THEMES_KEY, JSON.stringify(map));
+}
+
+export function clearRoomTheme(roomEntity: string) {
+  if (!roomEntity) return;
+  const map = readRoomThemeMap();
+  if (!(roomEntity in map)) return;
+  delete map[roomEntity];
+  save(ROOM_THEMES_KEY, JSON.stringify(map));
+}
+
 export function themeId(
   hass: Hass,
   helper?: string,
   configTheme?: ThemeId | string,
+  roomEntity?: string,
 ): ThemeId {
+  if (roomEntity) {
+    const roomTheme = readRoomTheme(roomEntity);
+    if (roomTheme) return roomTheme;
+  }
   const global = helper ? hass.states[helper]?.state : undefined;
   if (isThemeId(global)) return global;
   const local = read("theme");

@@ -13,8 +13,10 @@ export interface CardConfig {
   bounce_script?: string;
   bounce_device_name?: string;
   visualizer_select_entity?: string;
+  visualizer_auto_rotate?: boolean;
   theme?: ThemeId;
   theme_select_entity?: string;
+  per_room_theme?: boolean;
   default_speaker: string;
   poll_interval_seconds?: number;
   audio_features_lookup?: boolean;
@@ -64,6 +66,11 @@ export function validateConfig(config: CardConfig) {
     !/^input_select\.[a-z0-9_]+$/.test(config.visualizer_select_entity)
   )
     throw Error("Invalid visualizer_select_entity.");
+  if (
+    config.visualizer_auto_rotate !== undefined &&
+    typeof config.visualizer_auto_rotate !== "boolean"
+  )
+    throw Error("visualizer_auto_rotate must be a boolean.");
   if (config.theme !== undefined && !isThemeId(config.theme))
     throw Error("Invalid theme.");
   if (
@@ -72,6 +79,11 @@ export function validateConfig(config: CardConfig) {
       !/^input_select\.[a-z0-9_]+$/.test(config.theme_select_entity))
   )
     throw Error("Invalid theme_select_entity.");
+  if (
+    config.per_room_theme !== undefined &&
+    typeof config.per_room_theme !== "boolean"
+  )
+    throw Error("per_room_theme must be a boolean.");
   const poll = config.poll_interval_seconds ?? 15;
   if (!Number.isFinite(poll) || poll < 1)
     throw Error("poll_interval_seconds must be at least 1.");

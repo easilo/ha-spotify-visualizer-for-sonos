@@ -1439,7 +1439,44 @@ export const styles = css`
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-    margin-bottom: 16px;
+    margin-bottom: 10px;
+  }
+  .room-theme-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .room-theme-toggle,
+  .room-theme-clear {
+    min-height: 32px;
+    padding: 4px 12px;
+    font-size: 12px;
+    border-radius: var(--sc-radius-control);
+  }
+  .room-theme-status {
+    font-size: 12px;
+    color: var(--sc-text-muted);
+  }
+  .section-label-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .auto-rotate-tag {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--sc-accent-secondary);
+  }
+  :host([data-theme="dark-technical"]) .room-theme-toggle,
+  :host([data-theme="dark-technical"]) .room-theme-clear,
+  :host([data-theme="dark-technical"]) .room-theme-status {
+    font-family: var(--sc-font-mono);
+    font-size: 11px;
+    letter-spacing: 0.05em;
   }
   .theme-option {
     display: flex;

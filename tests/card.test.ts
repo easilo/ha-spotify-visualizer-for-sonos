@@ -1644,3 +1644,227 @@ it("supports tap-to-sync, fine nudge, and per-track beat offset persistence in A
   expect(readout()).toBe("0 ms");
   expect(resetBtn().disabled).toBe(true);
 });
+
+it("auto-rotates visualizer presets per track change only when visualizer_auto_rotate is enabled", async () => {
+  const canvasPreset = () =>
+    (root.querySelector(".viz-bg sonos-visualizer-canvas") as unknown as {
+      preset: string;
+    }).preset;
+
+  // Off by default: track changes keep the same preset
+  expect(canvasPreset()).toBe("mirrored_bars");
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          ...hass.states[id]!.attributes,
+          media_title: "Second Track",
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+
+  // Enabled via config: anchors on initial track without rotating, then rotates per track change
+  const helper = "input_select.viz_style";
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "mirrored_bars", attributes: {} },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    visualizer_select_entity: helper,
+    visualizer_auto_rotate: true,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+  expect(callService).not.toHaveBeenCalledWith(
+    "input_select",
+    expect.anything(),
+    expect.anything(),
+  );
+
+  // Same track update (volume change) does not rotate
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        ...hass.states[id]!,
+        attributes: { ...hass.states[id]!.attributes, volume_level: 0.6 },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mirrored_bars");
+
+  // Track change rotates mirrored_bars -> classic_spectrum and updates helper + localStorage
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        ...hass.states[id]!,
+        attributes: {
+          ...hass.states[id]!.attributes,
+          media_title: "Third Track",
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("classic_spectrum");
+  expect(callService).toHaveBeenCalledWith("input_select", "select_option", {
+    entity_id: helper,
+    option: "classic_spectrum",
+  });
+
+  // Next track change rotates classic_spectrum -> mesh_grid
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "classic_spectrum", attributes: {} },
+      [id]: {
+        ...hass.states[id]!,
+        attributes: {
+          ...hass.states[id]!.attributes,
+          media_title: "Fourth Track",
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mesh_grid");
+
+  // Idle state does not rotate
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [helper]: { state: "mesh_grid", attributes: {} },
+      [id]: { state: "idle", attributes: { volume_level: 0.6 } },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(canvasPreset()).toBe("mesh_grid");
+});
+
+it("remembers theme per room entity and falls back to existing resolution order for other rooms", async () => {
+  const kitchen = "media_player.kitchen";
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [kitchen]: {
+        state: "idle",
+        attributes: { volume_level: 0.4, group_members: [kitchen] },
+      },
+    },
+  };
+  callWS.mockResolvedValue({ response: { mode: "spotify_connect" } });
+
+  // Mode 1: per_room_theme: true in YAML
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    theme: "album",
+    per_room_theme: true,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  // Pick dark-technical in Den -> saved only for Den, does not pollute global theme
+  button("Appearance").click();
+  await card.updateComplete;
+  root.querySelectorAll<HTMLButtonElement>(".theme-option")[1]!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBeNull();
+  button("Close").click();
+  await card.updateComplete;
+
+  // Switch to Kitchen -> Kitchen has no saved theme, falls back to YAML theme ("album")
+  button("Speakers & groups").click();
+  await card.updateComplete;
+  const kitchenBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".room > button:first-child"),
+  ).find((b) => b.textContent?.includes("Kitchen"))!;
+  kitchenBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  // Switch back to Den -> restores remembered dark-technical theme
+  button("Speakers & groups").click();
+  await card.updateComplete;
+  const denBtn = Array.from(
+    root.querySelectorAll<HTMLButtonElement>(".room > button:first-child"),
+  ).find((b) => b.textContent?.includes("Den"))!;
+  denBtn.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+
+  // Resetting room override in Appearance falls back to default ("album")
+  button("Appearance").click();
+  await card.updateComplete;
+  root.querySelector<HTMLButtonElement>(".room-theme-clear")!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+  button("Close").click();
+  await card.updateComplete;
+
+  // Mode 2: per_room_theme omitted -> global by default, opt-in toggle per room in Appearance
+  localStorage.clear();
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [
+      { entity_id: id, spotify_name: "Den", label: "Den" },
+      { entity_id: kitchen, spotify_name: "Kitchen", label: "Kitchen" },
+    ],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+  });
+  card.hass = hass;
+  await card.updateComplete;
+
+  button("Appearance").click();
+  await card.updateComplete;
+  const toggle = root.querySelector<HTMLButtonElement>(".room-theme-toggle")!;
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  toggle.click();
+  await card.updateComplete;
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  root.querySelectorAll<HTMLButtonElement>(".theme-option")[1]!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBeNull();
+
+  // Toggling off clears the per-room override and returns to global resolution ("album")
+  toggle.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+});
