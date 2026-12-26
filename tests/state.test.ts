@@ -1347,3 +1347,108 @@ it("resolves per-room themes while falling back to existing resolution order for
     vi.unstubAllGlobals();
   }
 });
+
+it("shrinks the audio-features cache for legacy quota error names and codes", async () => {
+  const store = new Map<string, string>();
+  const cacheKey = "spotify-sonos-card:audio-features";
+  const sampleFeatures = {
+    tempo: 120,
+    energy: 0.7,
+    danceability: 0.6,
+    loudness: -6,
+    acousticness: 0.1,
+    speechiness: 0.05,
+  };
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+  });
+  try {
+    const legacyErrors: Array<unknown> = [
+      Object.assign(new Error("Firefox quota"), {
+        name: "NS_ERROR_DOM_QUOTA_REACHED",
+      }),
+      Object.assign(new Error("WebKit quota"), {
+        name: "QUOTA_EXCEEDED_ERR",
+      }),
+      { name: "UnknownError", code: 22 },
+      { name: "UnknownError", code: 1014 },
+    ];
+    for (let i = 0; i < legacyErrors.length; i++) {
+      clearAudioFeaturesCache();
+      store.set(
+        cacheKey,
+        JSON.stringify([
+          ["older1", { value: sampleFeatures }],
+          ["older2", { value: sampleFeatures }],
+        ]),
+      );
+      const trackId = `4cOdK2wGLETKBW3PvgPWq${i}`;
+      const setItem = vi
+        .spyOn(localStorage, "setItem")
+        .mockImplementationOnce(() => {
+          throw legacyErrors[i];
+        });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ content: [sampleFeatures] }),
+        }),
+      );
+      expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+      expect(setItem).toHaveBeenCalledTimes(2);
+      const saved = JSON.parse(store.get(cacheKey)!) as Array<[string, unknown]>;
+      expect(saved.map(([k]) => k)).toEqual([trackId]);
+      setItem.mockRestore();
+    }
+  } finally {
+    clearAudioFeaturesCache();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ignores stale group_members on an offline speaker when coordinator no longer lists it", () => {
+  // b went offline with stale group_members pointing to a, while a ungrouped b
+  hass.states[a] = {
+    state: "playing",
+    attributes: { volume_level: 0.4, group_members: [a], media_title: "Live" },
+  };
+  hass.states[b] = {
+    state: "unavailable",
+    attributes: { group_members: [a, b] },
+  };
+  const g = group(hass, b);
+  expect(g.coordinator).toBe(b);
+  expect(g.ids).toEqual([b]);
+  const p = playback(hass, config, b, time);
+  expect(p.unavailable).toBe(true);
+  expect(p.mode).toBe("idle");
+
+  // If a still actively lists b in its group_members, a remains coordinator
+  hass.states[a]!.attributes.group_members = [a, b];
+  expect(group(hass, b).coordinator).toBe(a);
+});
+
+it("sanitizes non-finite and negative media_duration and media_position in playback()", () => {
+  hass.states[a]!.attributes.media_duration = -10;
+  hass.states[a]!.attributes.media_position = Number.NaN;
+  const p1 = playback(hass, config, a, time);
+  expect(p1.duration).toBe(0);
+  expect(p1.rawPosition).toBe(0);
+  expect(Number.isFinite(p1.position)).toBe(true);
+
+  hass.states[a]!.attributes.media_duration = Number.NaN;
+  hass.states[a]!.attributes.media_position = Number.POSITIVE_INFINITY;
+  const p2 = playback(hass, config, a, time);
+  expect(p2.duration).toBe(0);
+  expect(p2.rawPosition).toBe(0);
+  expect(Number.isFinite(p2.position)).toBe(true);
+});

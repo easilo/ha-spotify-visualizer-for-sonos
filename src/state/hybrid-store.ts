@@ -67,10 +67,15 @@ export function playback(
   const sameTrack = !!metadata && titleMatch;
   const needsMetadataRefresh =
     mode === "spotify_connect" && !sameTrack && !!sonosTitle;
-  const duration =
+  const rawDuration =
     attrs.media_duration ??
-    (sameTrack ? metadata?.media_duration : undefined) ??
-    0;
+    (sameTrack ? metadata?.media_duration : undefined);
+  const duration =
+    typeof rawDuration === "number" &&
+    Number.isFinite(rawDuration) &&
+    rawDuration > 0
+      ? rawDuration
+      : 0;
   const sonosUpdated = Date.parse(attrs.media_position_updated_at ?? "");
   const remotePos =
     sameTrack && spotify?.state === entity?.state
@@ -85,9 +90,12 @@ export function playback(
     Number.isFinite(remotePos) &&
     Number.isFinite(remoteUpdated) &&
     (!Number.isFinite(sonosUpdated) || remoteUpdated > sonosUpdated);
-  const rawPosition = useRemotePosition
-    ? remotePos
-    : (attrs.media_position ?? 0);
+  const sonosPos =
+    typeof attrs.media_position === "number" &&
+    Number.isFinite(attrs.media_position)
+      ? attrs.media_position
+      : 0;
+  const rawPosition = useRemotePosition ? remotePos : sonosPos;
   const positionUpdatedAt = useRemotePosition
     ? metadata?.media_position_updated_at
     : attrs.media_position_updated_at;

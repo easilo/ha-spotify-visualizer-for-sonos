@@ -134,6 +134,18 @@ function readStoredCache(): Map<string, CacheEntry> {
   return cache;
 }
 
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { name?: unknown; code?: unknown };
+  return (
+    err.name === "QuotaExceededError" ||
+    err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    err.name === "QUOTA_EXCEEDED_ERR" ||
+    err.code === 22 ||
+    err.code === 1014
+  );
+}
+
 function writeStoredCache(trackId: string, entry: CacheEntry): void {
   // Other tracks or tabs may have populated the cache during the request.
   const cache = readStoredCache();
@@ -145,7 +157,7 @@ function writeStoredCache(trackId: string, entry: CacheEntry): void {
       localStorage.setItem(CACHE_KEY, JSON.stringify(rows));
       return;
     } catch (error) {
-      if ((error as Error)?.name !== "QuotaExceededError") return;
+      if (!isQuotaExceededError(error)) return;
       // Retry with only the newest half. Memory still works if nothing fits.
       rows = rows.slice(Math.ceil(rows.length / 2));
     }

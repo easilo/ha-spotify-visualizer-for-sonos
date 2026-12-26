@@ -41,16 +41,24 @@ export function presetId(hass: Hass, helper?: string, configPreset?: string) {
     presets[0].id
   );
 }
-export async function selectPreset(hass: Hass, id: string, helper?: string) {
-  try {
-    if (helper)
+export async function selectPreset(
+  hass: Hass,
+  id: string,
+  helper?: string,
+  persistOnError = true,
+) {
+  if (helper) {
+    try {
       await hass.callService("input_select", "select_option", {
         entity_id: helper,
         option: id,
       });
-  } finally {
-    save("preset", id);
+    } catch (e) {
+      if (persistOnError) save("preset", id);
+      throw e;
+    }
   }
+  save("preset", id);
 }
 
 const ROOM_THEMES_KEY = "room-themes";
@@ -115,16 +123,20 @@ export async function selectTheme(
   hass: Hass,
   id: ThemeId,
   helper?: string,
+  persistOnError = true,
 ): Promise<void> {
-  try {
-    if (helper)
+  if (helper) {
+    try {
       await hass.callService("input_select", "select_option", {
         entity_id: helper,
         option: id,
       });
-  } finally {
-    save("theme", id);
+    } catch (e) {
+      if (persistOnError) save("theme", id);
+      throw e;
+    }
   }
+  save("theme", id);
 }
 
 const RECENT_PLAYLISTS_KEY = "recent-playlists";
@@ -364,6 +376,19 @@ export function clearAutoRotateClaim(
   ) {
     return;
   }
+  delete map[scope];
+  save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
+}
+
+export function clearAutoRotateClaimIfMatching(
+  scope: string,
+  coordinator: string,
+  track: { trackId?: string; fallbackKey?: string },
+  now = Date.now(),
+) {
+  const map = readAutoRotateClaims(now);
+  const existing = map[scope];
+  if (!claimMatchesTrack(existing, coordinator, track)) return;
   delete map[scope];
   save(AUTO_ROTATE_CLAIM_KEY, JSON.stringify(map));
 }

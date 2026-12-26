@@ -27,18 +27,16 @@ import { SpotifyService } from "./state/spotify-service";
 import {
   claimAutoRotate,
   clearAutoRotateClaim,
+  clearAutoRotateClaimIfMatching,
   clearBeatOffset,
   clearRoomTheme,
   migrateBeatOffset,
   presetId,
-  read as readPref,
   readBeatOffset,
   readRecentPlaylists,
   readRoomTheme,
   readSleepEnds,
   recordRecentPlaylist,
-  remove as removePref,
-  save as savePref,
   saveBeatOffset,
   saveRoomTheme,
   saveSleepEnds,
@@ -147,10 +145,12 @@ export class SpotifySonosCard extends LitElement {
   private sleepEnds = new Map<string, number>();
   private themeOverride?: ThemeId;
   private lastThemeHelperEntity?: Entity;
+  private hasSeenThemeHelper = false;
   private activeTheme: ThemeId = "album";
   private roomThemeMode = false;
   private presetOverride?: string;
   private lastPresetHelperEntity?: Entity;
+  private hasSeenPresetHelper = false;
   private lastAutoRotateTrack?: TrackIdentity;
   private activeTrack?: TrackIdentity;
   private beatTapTrack?: string;
@@ -231,9 +231,11 @@ export class SpotifySonosCard extends LitElement {
     this.sleepEnds = readSleepEnds();
     this.themeOverride = undefined;
     this.lastThemeHelperEntity = undefined;
+    this.hasSeenThemeHelper = false;
     this.roomThemeMode = false;
     this.presetOverride = undefined;
     this.lastPresetHelperEntity = undefined;
+    this.hasSeenPresetHelper = false;
     this.lastAutoRotateTrack = undefined;
     this.activeTrack = undefined;
     this.metadataRefresh.clear();
@@ -1027,20 +1029,18 @@ export class SpotifySonosCard extends LitElement {
   private resolvePreset(): string {
     const helper = this.config.visualizer_select_entity;
     const helperEntity = helper ? this.hass.states[helper] : undefined;
-    if (helper && helperEntity !== this.lastPresetHelperEntity) {
-      if (this.lastPresetHelperEntity !== undefined) {
+    if (helper) {
+      if (
+        this.hasSeenPresetHelper &&
+        helperEntity !== this.lastPresetHelperEntity
+      ) {
         this.presetOverride = undefined;
       }
+      this.hasSeenPresetHelper = true;
       this.lastPresetHelperEntity = helperEntity;
     }
     if (this.presetOverride) return this.presetOverride;
     return presetId(this.hass, helper, this.config.visualizer_preset);
-  }
-
-  private restorePref(keyName: string, expected: string, prev: string | null) {
-    if (readPref(keyName) !== expected) return;
-    if (prev === null) removePref(keyName);
-    else savePref(keyName, prev);
   }
 
   private maybeAutoRotatePreset(p: Playback) {
@@ -1081,14 +1081,12 @@ export class SpotifySonosCard extends LitElement {
     if (!claim.claimed) return;
     const next = claim.preset;
     const session = this.session;
-    const prevLocalPreset = helper ? readPref("preset") : null;
     if (helper) {
       this.presetOverride = next;
     }
-    void selectPreset(this.hass, next, helper).catch(() => {
+    void selectPreset(this.hass, next, helper, !helper).catch(() => {
       if (helper) {
-        this.restorePref("preset", next, prevLocalPreset);
-        clearAutoRotateClaim(scope, p.room.coordinator);
+        clearAutoRotateClaimIfMatching(scope, p.room.coordinator, curr);
       }
       if (this.session === session && this.presetOverride === next) {
         this.presetOverride = undefined;
@@ -1100,10 +1098,14 @@ export class SpotifySonosCard extends LitElement {
   private resolveTheme(): ThemeId {
     const helper = this.config.theme_select_entity;
     const helperEntity = helper ? this.hass.states[helper] : undefined;
-    if (helper && helperEntity !== this.lastThemeHelperEntity) {
-      if (this.lastThemeHelperEntity !== undefined) {
+    if (helper) {
+      if (
+        this.hasSeenThemeHelper &&
+        helperEntity !== this.lastThemeHelperEntity
+      ) {
         this.themeOverride = undefined;
       }
+      this.hasSeenThemeHelper = true;
       this.lastThemeHelperEntity = helperEntity;
     }
     const roomEntity =
@@ -1206,20 +1208,18 @@ export class SpotifySonosCard extends LitElement {
               this.requestUpdate();
               return;
             }
-            this.themeOverride = id;
-            this.requestUpdate();
             const session = this.session;
             const themeHelper = this.config.theme_select_entity;
-            const prevLocalTheme = themeHelper ? readPref("theme") : null;
             return this.run(
               "theme",
               async () => {
+                if (themeHelper) {
+                  this.themeOverride = id;
+                  this.requestUpdate();
+                }
                 try {
-                  await selectTheme(this.hass, id, themeHelper);
+                  await selectTheme(this.hass, id, themeHelper, !themeHelper);
                 } catch (e) {
-                  if (themeHelper) {
-                    this.restorePref("theme", id, prevLocalTheme);
-                  }
                   if (
                     this.session === session &&
                     this.themeOverride === id &&
@@ -1236,21 +1236,17 @@ export class SpotifySonosCard extends LitElement {
           (id) => {
             const session = this.session;
             const presetHelper = this.config.visualizer_select_entity;
-            const prevLocalPreset = presetHelper ? readPref("preset") : null;
-            if (presetHelper) {
-              this.presetOverride = id;
-              this.requestUpdate();
-            }
             return this.run(
               "preset",
               async () => {
+                if (presetHelper) {
+                  this.presetOverride = id;
+                  this.requestUpdate();
+                }
                 try {
-                  await selectPreset(this.hass, id, presetHelper);
+                  await selectPreset(this.hass, id, presetHelper, !presetHelper);
                   if (this.session === session) this.close();
                 } catch (e) {
-                  if (presetHelper) {
-                    this.restorePref("preset", id, prevLocalPreset);
-                  }
                   if (
                     this.session === session &&
                     this.presetOverride === id
@@ -1330,7 +1326,15 @@ export class SpotifySonosCard extends LitElement {
         this.clearVolume(id);
       }
     }
-    if (
+    if (p.mode === "idle") {
+      window.clearTimeout(this.seekTimer);
+      this.seekTimer = undefined;
+      window.clearTimeout(this.seekCommitTimer);
+      this.seekCommitTimer = undefined;
+      this.seeking = false;
+      this.seek = undefined;
+      this.seekSeed = undefined;
+    } else if (
       this.seek !== undefined &&
       !this.seeking &&
       (this.seekSeed !== p.seed ||
@@ -1362,6 +1366,10 @@ export class SpotifySonosCard extends LitElement {
     ) {
       this.fallback = undefined;
     }
+    if (this.panel === "queue" && p.mode !== "spotify_connect") {
+      this.queue = undefined;
+      this.nextPoll = 0;
+    }
     this.reconcilePendingInputs(p);
     this.media.update(p, this.config.audio_features_lookup !== false);
     this.syncBeatTrack(p);
@@ -1386,6 +1394,8 @@ export class SpotifySonosCard extends LitElement {
     this.lastPlaying = undefined;
     this.pausedPosition = undefined;
     this.resumeAnchor = undefined;
+    window.clearTimeout(this.seekCommitTimer);
+    this.seekCommitTimer = undefined;
     if (!this.seeking) {
       window.clearTimeout(this.seekTimer);
       this.seekTimer = undefined;
@@ -1546,13 +1556,18 @@ export class SpotifySonosCard extends LitElement {
             if (commit) {
               const roomVersion = this.roomVersion;
               const target = p.transport;
+              const seed = p.seed;
               const elapsed = Date.now() - this.lastSeekCommit;
               if (elapsed >= SEEK_DEBOUNCE_MS) {
                 this.commitSeek(position, target, roomVersion);
               } else {
                 this.seekCommitTimer = window.setTimeout(() => {
                   this.seekCommitTimer = undefined;
-                  if (this.roomVersion === roomVersion) {
+                  if (
+                    this.roomVersion === roomVersion &&
+                    this.seekSeed === seed &&
+                    this.seek === position
+                  ) {
                     this.commitSeek(position, target, roomVersion);
                   }
                 }, SEEK_DEBOUNCE_MS - elapsed);
