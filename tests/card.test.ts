@@ -2512,3 +2512,453 @@ it("rotates A -> B -> idle -> A -> B properly, separates reused stream URLs, anc
   await card.updateComplete;
   expect(card.dataset.theme).toBe("album");
 });
+
+it("handles late theme helper rejections without clobbering newer local writes or locked clicks", async () => {
+  const themeHelper = "input_select.theme_late";
+  localStorage.clear();
+
+  let rejectHelper!: (err: Error) => void;
+  callService.mockImplementation((domain) => {
+    if (domain === "input_select") {
+      return new Promise((_resolve, reject) => {
+        rejectHelper = reject;
+      });
+    }
+    return Promise.resolve();
+  });
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [themeHelper]: { state: "album", attributes: {} },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    theme_select_entity: themeHelper,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+
+  // Click dark-technical (in-flight), then while locked click album
+  button("Appearance").click();
+  await card.updateComplete;
+  const themeButtons = () =>
+    root.querySelectorAll<HTMLButtonElement>(".theme-option");
+  themeButtons()[1]!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+
+  // Locked second click must not overwrite themeOverride and leave it stuck
+  themeButtons()[0]!.click();
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+
+  // Reject first call -> cleanly rolls back to album
+  rejectHelper(new Error("helper timeout"));
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBeNull();
+
+  // Late rejection after setConfig removes helper & user saves a new local theme
+  themeButtons()[1]!.click();
+  await card.updateComplete;
+  const staleReject = rejectHelper;
+
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+  button("Appearance").click();
+  await card.updateComplete;
+  themeButtons()[0]!.click(); // saves "album" locally
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBe("album");
+
+  // Now the old helper call rejects late — must NOT overwrite or delete localStorage
+  staleReject(new Error("late helper failure"));
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(localStorage.getItem("spotify-sonos-card:theme")).toBe("album");
+  expect(card.dataset.theme).toBe("album");
+});
+
+it("clears theme override when a previously missing theme helper entity appears", async () => {
+  const themeHelper = "input_select.theme_delayed";
+  localStorage.clear();
+  callService.mockResolvedValue(undefined);
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    theme_select_entity: themeHelper,
+  });
+  card.hass = { ...hass };
+  await card.updateComplete;
+
+  button("Appearance").click();
+  await card.updateComplete;
+  root.querySelectorAll<HTMLButtonElement>(".theme-option")[1]!.click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("dark-technical");
+
+  // Helper entity comes online with "album" — must clear themeOverride and adopt helper state
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [themeHelper]: { state: "album", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(card.dataset.theme).toBe("album");
+});
+
+it("clears mid-drag seek on speaker disconnect and refreshes queue on Spotify reconnect", async () => {
+  // Start dragging seek slider without firing change
+  const seekSlider = root.querySelector<HTMLInputElement>('input[aria-label="Seek"]')!;
+  seekSlider.value = "45";
+  seekSlider.dispatchEvent(new Event("input"));
+  await card.updateComplete;
+  expect(seekSlider.value).toBe("45");
+
+  // Speaker goes unavailable mid-drag (unmounting slider without change event)
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: { state: "unavailable", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(root.querySelector('input[aria-label="Seek"]')).toBeNull();
+
+  // Speaker reconnects at position 15s — must NOT be stuck at 90s
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_title: "Recovered Song",
+          media_artist: "Artist",
+          media_duration: 180,
+          media_position: 15,
+          media_position_updated_at: new Date().toISOString(),
+          volume_level: 0.4,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Recovered Song" },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  const resumedSlider = root.querySelector<HTMLInputElement>('input[aria-label="Seek"]')!;
+  expect(Number(resumedSlider.value)).toBe(15);
+
+  // Open queue overlay, then drop and reconnect Spotify Connect
+  callWS.mockResolvedValueOnce({
+    response: {
+      result: {
+        currently_playing: { uri: "spotify:track:1", name: "Old Track" },
+        queue: [{ uri: "spotify:track:2", name: "Stale Queued" }],
+      },
+    },
+  });
+  button("Up next").click();
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(root.textContent).toContain("Stale Queued");
+
+  // Spotify Connect drops
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      "media_player.sp": { state: "idle", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(root.textContent).toContain("Spotify Connect is no longer active");
+
+  // Spotify Connect reconnects — stale queue cleared and fresh poll fires on next tick
+  callWS.mockResolvedValueOnce({
+    response: {
+      result: {
+        currently_playing: { uri: "spotify:track:1", name: "Recovered Song" },
+        queue: [{ uri: "spotify:track:3", name: "Fresh Queued" }],
+      },
+    },
+  });
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      "media_player.sp": {
+        state: "playing",
+        attributes: { source: "Den", media_title: "Recovered Song" },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(root.textContent).not.toContain("Stale Queued");
+  await vi.advanceTimersByTimeAsync(1000);
+  await card.updateComplete;
+  expect(root.textContent).toContain("Fresh Queued");
+});
+
+it("falls back through artCandidates on cover error, retries on reconnect, and ignores stale errors", async () => {
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_title: "Cover Song",
+          media_artist: "Artist",
+          media_duration: 180,
+          entity_picture: "/api/media_player_proxy/den?token=1",
+          volume_level: 0.4,
+        },
+      },
+      "media_player.sp": {
+        state: "playing",
+        attributes: {
+          source: "Den",
+          media_title: "Cover Song",
+          sp_nowplaying_image_url: "https://i.scdn.co/image/fallback-cover",
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  const img = () => root.querySelector<HTMLImageElement>(".cover img");
+  expect(img()?.getAttribute("src")).toContain("/api/media_player_proxy/den");
+
+  // First candidate errors -> automatically falls back to sp_nowplaying_image_url
+  img()!.dispatchEvent(new Event("error"));
+  await card.updateComplete;
+  expect(img()?.getAttribute("src")).toBe(
+    "https://i.scdn.co/image/fallback-cover",
+  );
+
+  // Fallback candidate also errors -> shows music icon fallback
+  img()!.dispatchEvent(new Event("error"));
+  await card.updateComplete;
+  expect(img()).toBeNull();
+  expect(root.querySelector(".cover svg")).not.toBeNull();
+
+  // Speaker disconnects and reconnects with same URL -> art retries cleanly
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: { state: "unavailable", attributes: {} },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_title: "Cover Song",
+          media_artist: "Artist",
+          media_duration: 180,
+          entity_picture: "/api/media_player_proxy/den?token=1",
+          volume_level: 0.4,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  expect(img()?.getAttribute("src")).toContain("/api/media_player_proxy/den");
+});
+
+it("cancels pending debounced seek on rapid track skip and preserves newer auto-rotate claim on late rejection", async () => {
+  // Trigger first seek commit (immediate) then a second within 150ms (debounced)
+  const seekSlider = root.querySelector<HTMLInputElement>('input[aria-label="Seek"]')!;
+  seekSlider.value = "40";
+  seekSlider.dispatchEvent(new Event("change"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(callService).toHaveBeenCalledWith("media_player", "media_seek", {
+    entity_id: id,
+    seek_position: 40,
+  });
+
+  callService.mockClear();
+  seekSlider.value = "80";
+  seekSlider.dispatchEvent(new Event("change"));
+
+  // Immediately skip to next track before 150ms debounce fires
+  button("Next").click();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(callService).toHaveBeenCalledWith("media_player", "media_next_track", {
+    entity_id: id,
+  });
+  expect(callService).not.toHaveBeenCalledWith(
+    "media_player",
+    "media_seek",
+    expect.anything(),
+  );
+
+  // Rapid auto-rotate: Track B helper write rejects AFTER Track C succeeds
+  const presetHelper = "input_select.viz_rapid";
+  localStorage.clear();
+  let rejectTrackB!: (err: Error) => void;
+  let helperCallCount = 0;
+  callService.mockImplementation((domain) => {
+    if (domain === "input_select") {
+      helperCallCount++;
+      if (helperCallCount === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectTrackB = reject;
+        });
+      }
+      return Promise.resolve();
+    }
+    return Promise.resolve();
+  });
+
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [presetHelper]: { state: "mirrored_bars", attributes: {} },
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "spotify:track:1111111111111111111111",
+          media_title: "Track A",
+          volume_level: 0.4,
+        },
+      },
+    },
+  };
+  card.setConfig({
+    type: "custom:spotify-sonos-card",
+    speakers: [{ entity_id: id, spotify_name: "Den", label: "Den" }],
+    default_speaker: id,
+    spotifyplus_entity: "media_player.sp",
+    audio_features_lookup: false,
+    visualizer_select_entity: presetHelper,
+    visualizer_auto_rotate: true,
+  });
+  card.hass = hass;
+  await card.updateComplete;
+
+  // Skip to Track B (in-flight helper write -> classic_spectrum)
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "spotify:track:2222222222222222222222",
+          media_title: "Track B",
+          volume_level: 0.4,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+
+  // Skip to Track C immediately (succeeds -> mesh_grid)
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: "Spotify",
+          media_content_id: "spotify:track:3333333333333333333333",
+          media_title: "Track C",
+          volume_level: 0.4,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBe("mesh_grid");
+
+  // Now Track B's earlier helper call rejects late -> must NOT clobber Track C's preset or claim
+  rejectTrackB(new Error("late B failure"));
+  await vi.advanceTimersByTimeAsync(0);
+  await card.updateComplete;
+  expect(localStorage.getItem("spotify-sonos-card:preset")).toBe("mesh_grid");
+  const claims = JSON.parse(
+    localStorage.getItem("spotify-sonos-card:auto-rotate-claim") ?? "{}",
+  ) as Record<string, { trackId?: string }>;
+  expect(claims[`helper:${presetHelper}`]?.trackId).toBe(
+    "3333333333333333333333",
+  );
+});
+
+it("wraps long source labels in .badge-label with title attribute for clean truncation", async () => {
+  const longSource =
+    "Extraordinarily Long Sonos Radio Station Name That Exceeds Badge Width";
+  hass = {
+    ...hass,
+    states: {
+      ...hass.states,
+      [id]: {
+        state: "playing",
+        attributes: {
+          source: longSource,
+          media_title:
+            "A Very Long Track Title That Should Truncate Cleanly With Ellipsis",
+          media_artist: "A Very Long Artist Name",
+          media_album_name: "A Very Long Album Name Deluxe Edition Remastered",
+          volume_level: 0.4,
+        },
+      },
+    },
+  };
+  card.hass = hass;
+  await card.updateComplete;
+  const badge = root.querySelector(".badge")!;
+  const badgeLabel = root.querySelector(".badge-label")!;
+  expect(badge.getAttribute("title")).toBe(`Sonos · ${longSource}`);
+  expect(badgeLabel.textContent).toBe(`Sonos · ${longSource}`);
+});

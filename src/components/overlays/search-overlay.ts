@@ -1,13 +1,14 @@
 import { html, nothing } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { categories, type Item, type Category } from "../../types";
 import { mdiCheck, mdiPlaylistPlus, mdiPlay } from "@mdi/js";
 import { icon } from "../icons";
 
 export function itemLabel(item: Item) {
-  return html`${item.image ? html`<img loading="lazy" src=${item.image} alt="" />` : nothing}
+  return html`${item.image ? keyed(item.image, html`<img loading="lazy" src=${item.image} alt="" @error=${(e: Event) => { (e.currentTarget as HTMLImageElement).hidden = true; }} />`) : nothing}
     <div class="summary">
-      <strong>${item.name}</strong>
-      <p>${item.subtitle}</p>
+      <strong title=${item.name}>${item.name}</strong>
+      <p title=${item.subtitle}>${item.subtitle}</p>
     </div>`;
 }
 export function searchOverlay(

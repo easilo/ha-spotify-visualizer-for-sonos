@@ -439,13 +439,18 @@ export const styles = css`
     font-size: 11.5px;
     letter-spacing: 0.02em;
     max-width: 34%;
+    min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     background: var(--sc-surface-chip);
     border-color: var(--sc-accent-border);
     color: var(--sc-text-badge);
     flex: none;
+  }
+  .badge-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   :host([data-theme="dark-technical"]) .badge {
     font-family: var(--sc-font-mono);
@@ -1322,6 +1327,13 @@ export const styles = css`
   }
   .room > button:first-child {
     margin-right: auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+    text-align: left;
   }
   .group-actions {
     display: flex;
@@ -1455,9 +1467,24 @@ export const styles = css`
     font-size: 12px;
     border-radius: var(--sc-radius-control);
   }
+  .room-theme-toggle {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+  }
+  .room-theme-clear {
+    flex: none;
+  }
   .room-theme-status {
     font-size: 12px;
     color: var(--sc-text-muted);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .section-label-row {
     display: flex;
