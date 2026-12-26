@@ -9,10 +9,10 @@ export interface TrackAudioFeatures {
 
 const SPOTIFY_TRACK_ID_RE =
   /(?:spotify:track:|spotify%3atrack%3a)([A-Za-z0-9]{22})(?![A-Za-z0-9])/i;
-const SESSION_CACHE_PREFIX = "spotify-sonos-card:af:";
+const CACHE_KEY = "spotify-sonos-card:audio-features";
 const FETCH_TIMEOUT_MS = 2500;
 const MISS_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_MEMORY_CACHE_ENTRIES = 200;
+const MAX_CACHE_ENTRIES = 200;
 
 interface CacheEntry {
   value: TrackAudioFeatures | null;
@@ -58,7 +58,7 @@ function readMemoryCache(
 function setMemoryCache(trackId: string, entry: CacheEntry): void {
   if (memoryCache.has(trackId)) {
     memoryCache.delete(trackId);
-  } else if (memoryCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
+  } else if (memoryCache.size >= MAX_CACHE_ENTRIES) {
     const oldestKey = memoryCache.keys().next().value;
     if (oldestKey !== undefined) {
       memoryCache.delete(oldestKey);
@@ -107,54 +107,64 @@ function parseAudioFeatures(raw: unknown): TrackAudioFeatures | null {
   };
 }
 
-function readSessionCache(key: string): CacheEntry | undefined {
+// Keep insertion order and values together so eviction never touches other HA keys.
+function readStoredCache(): Map<string, CacheEntry> {
+  const cache = new Map<string, CacheEntry>();
   try {
-    const raw = sessionStorage.getItem(key);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    if (parsed?.value === null) {
-      if (Number.isFinite(parsed.expiresAt) && parsed.expiresAt > Date.now())
-        return { value: null, expiresAt: parsed.expiresAt };
-      sessionStorage.removeItem(key);
-      return;
-    }
-    // Older versions stored successful feature objects directly.
-    const value = parseAudioFeatures(parsed?.value ?? parsed);
-    if (value) return { value };
-  } catch {
-    // Storage can be unavailable in kiosk browsers.
-  }
-}
-
-function writeSessionCache(key: string, entry: CacheEntry): void {
-  const serialized = JSON.stringify(entry);
-  try {
-    sessionStorage.setItem(key, serialized);
-  } catch (err) {
-    if ((err as Error)?.name !== "QuotaExceededError") return;
-    try {
-      // Keep unrelated HA keys intact. Evict expired entries first.
-      const keys: string[] = [];
-      for (let i = 0; i < sessionStorage.length; i++) {
-        const k = sessionStorage.key(i);
-        if (k?.startsWith(SESSION_CACHE_PREFIX)) keys.push(k);
+    const raw = localStorage.getItem(CACHE_KEY);
+    if (!raw) return cache;
+    const rows: unknown = JSON.parse(raw);
+    if (!Array.isArray(rows)) return cache;
+    const now = Date.now();
+    for (const row of rows.slice(-MAX_CACHE_ENTRIES)) {
+      if (!Array.isArray(row)) continue;
+      const [id, entry] = row;
+      if (typeof id !== "string" || !entry) continue;
+      if (entry.value === null) {
+        if (Number.isFinite(entry.expiresAt) && entry.expiresAt > now)
+          cache.set(id, { value: null, expiresAt: entry.expiresAt });
+      } else {
+        const value = parseAudioFeatures(entry.value);
+        if (value) cache.set(id, { value });
       }
-      const valid = keys.filter((k) => {
-        if (readSessionCache(k)) return true;
-        sessionStorage.removeItem(k);
-        return false;
-      });
-      if (valid.length === keys.length)
-        for (const k of valid.slice(0, Math.ceil(valid.length / 4)))
-          sessionStorage.removeItem(k);
-      sessionStorage.setItem(key, serialized);
-    } catch {
-      // The in-memory cache still works.
+    }
+  } catch {
+    // Corrupt or unavailable storage is a cache miss.
+  }
+  return cache;
+}
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { name?: unknown; code?: unknown };
+  return (
+    err.name === "QuotaExceededError" ||
+    err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    err.name === "QUOTA_EXCEEDED_ERR" ||
+    err.code === 22 ||
+    err.code === 1014
+  );
+}
+
+function writeStoredCache(trackId: string, entry: CacheEntry): void {
+  // Other tracks or tabs may have populated the cache during the request.
+  const cache = readStoredCache();
+  cache.delete(trackId);
+  cache.set(trackId, entry);
+  let rows = Array.from(cache).slice(-MAX_CACHE_ENTRIES);
+  while (rows.length) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(rows));
+      return;
+    } catch (error) {
+      if (!isQuotaExceededError(error)) return;
+      // Retry with only the newest half. Memory still works if nothing fits.
+      rows = rows.slice(Math.ceil(rows.length / 2));
     }
   }
 }
 
-function startSharedFetch(trackId: string, cacheKey: string): InFlightEntry {
+function startSharedFetch(trackId: string): InFlightEntry {
   const controller = new AbortController();
   let timedOut = false;
 
@@ -195,7 +205,7 @@ function startSharedFetch(trackId: string, cacheKey: string): InFlightEntry {
         ? { value }
         : { value: null, expiresAt: Date.now() + MISS_TTL_MS };
       setMemoryCache(trackId, cached);
-      writeSessionCache(cacheKey, cached);
+      writeStoredCache(trackId, cached);
       return value;
     } catch {
       return null;
@@ -262,13 +272,12 @@ export async function fetchAudioFeatures(
     return memoryHit.value;
   }
 
-  const cacheKey = `${SESSION_CACHE_PREFIX}${trackId}`;
-  const sessionHit = readSessionCache(cacheKey);
-  if (sessionHit) {
-    setMemoryCache(trackId, sessionHit);
-    return sessionHit.value;
+  const stored = readStoredCache().get(trackId);
+  if (stored) {
+    setMemoryCache(trackId, stored);
+    return stored.value;
   }
 
-  const entry = inFlight.get(trackId) ?? startSharedFetch(trackId, cacheKey);
+  const entry = inFlight.get(trackId) ?? startSharedFetch(trackId);
   return attachCaller(trackId, entry, signal);
 }

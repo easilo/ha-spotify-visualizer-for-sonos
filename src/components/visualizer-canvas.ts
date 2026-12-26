@@ -26,6 +26,7 @@ export class VisualizerCanvas extends LitElement {
     volume: { attribute: false },
     muted: { attribute: false },
     position: { attribute: false },
+    beatOffset: { attribute: false },
     features: { attribute: false },
     palette: { attribute: false },
     theme: { attribute: false },
@@ -39,6 +40,7 @@ export class VisualizerCanvas extends LitElement {
   declare volume: number;
   declare muted: boolean;
   declare position: number | undefined;
+  declare beatOffset: number;
   declare features: TrackAudioFeatures | null;
   declare palette: VisualizerPalette;
   declare theme: ThemeId;
@@ -54,6 +56,8 @@ export class VisualizerCanvas extends LitElement {
   private width = 0;
   private height = 0;
   private resize?: ResizeObserver;
+  private intersection?: IntersectionObserver;
+  private inView = false;
   private dprQuery?: MediaQueryList;
   private motionQuery?: MediaQueryList;
 
@@ -67,6 +71,7 @@ export class VisualizerCanvas extends LitElement {
     this.volume = 0.5;
     this.muted = false;
     this.position = undefined;
+    this.beatOffset = 0;
     this.features = null;
     this.palette = neutral;
     this.theme = "album";
@@ -92,6 +97,7 @@ export class VisualizerCanvas extends LitElement {
       changed.has("suspended") ||
       changed.has("preset") ||
       changed.has("seed") ||
+      changed.has("beatOffset") ||
       changed.has("features") ||
       changed.has("palette") ||
       changed.has("theme") ||
@@ -105,6 +111,7 @@ export class VisualizerCanvas extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     document.addEventListener("visibilitychange", this.visibility);
+    this.watchIntersection();
     this.watchDpr();
     this.watchMotion();
     void this.updateComplete.then(() => {
@@ -135,6 +142,8 @@ export class VisualizerCanvas extends LitElement {
     document.removeEventListener("visibilitychange", this.visibility);
     this.resize?.disconnect();
     this.resize = undefined;
+    this.intersection?.disconnect();
+    this.intersection = undefined;
     this.dprQuery?.removeEventListener("change", this.onDprChange);
     this.dprQuery = undefined;
     this.motionQuery?.removeEventListener("change", this.onMotionChange);
@@ -156,18 +165,13 @@ export class VisualizerCanvas extends LitElement {
     }
   }
 
+  private get paused() {
+    return !this.isConnected || !this.inView || document.hidden || this.suspended;
+  }
+
   private resume() {
-    if (
-      this.frame ||
-      this.suspended ||
-      !this.isConnected ||
-      document.hidden ||
-      !this.ctx ||
-      !this.width ||
-      !this.height
-    ) {
+    if (this.frame || this.paused || !this.ctx || !this.width || !this.height)
       return;
-    }
     this.last = 0;
     this.frame = requestAnimationFrame(this.draw);
   }
@@ -193,6 +197,26 @@ export class VisualizerCanvas extends LitElement {
     }
     if (resized) this.last = 0;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  }
+
+  private watchIntersection() {
+    this.intersection?.disconnect();
+    this.intersection = undefined;
+    if (typeof IntersectionObserver !== "function") {
+      this.inView = true;
+      return;
+    }
+    // Wait for the first observation, including when a dashboard reuses a canvas.
+    this.inView = false;
+    const observer = new IntersectionObserver((entries) => {
+      const latest = entries.at(-1);
+      if (!latest || observer !== this.intersection) return;
+      if (this.inView === latest.isIntersecting) return;
+      this.inView = latest.isIntersecting;
+      this.visibility();
+    });
+    this.intersection = observer;
+    observer.observe(this);
   }
 
   private watchDpr() {
@@ -257,8 +281,7 @@ export class VisualizerCanvas extends LitElement {
   private draw = (now: number) => {
     this.frame = 0;
     const ctx = this.ctx;
-    if (!ctx || !this.isConnected || document.hidden || this.suspended) return;
-    if (!this.width || !this.height) return;
+    if (this.paused || !ctx || !this.width || !this.height) return;
     const reducedMotion = this.prefersReducedMotion();
     const minInterval = reducedMotion
       ? 0
@@ -290,6 +313,7 @@ export class VisualizerCanvas extends LitElement {
         features: this.features,
         muted: this.muted,
         position: this.position,
+        beatOffset: this.beatOffset,
         preview: this.preview,
         background: this.background,
       },

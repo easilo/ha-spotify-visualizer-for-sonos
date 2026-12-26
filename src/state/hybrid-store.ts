@@ -10,6 +10,9 @@ function normalizeTitle(title?: string) {
     .toLowerCase();
 }
 
+const TRACK_SPECIFIC_URI_RE =
+  /^(?:x-sonos-spotify:)?spotify(?::|%3a)track(?::|%3a)[A-Za-z0-9_-]+(?:[?#].*)?$/i;
+
 export function playback(
   hass: Hass,
   config: CardConfig,
@@ -64,10 +67,15 @@ export function playback(
   const sameTrack = !!metadata && titleMatch;
   const needsMetadataRefresh =
     mode === "spotify_connect" && !sameTrack && !!sonosTitle;
-  const duration =
+  const rawDuration =
     attrs.media_duration ??
-    (sameTrack ? metadata?.media_duration : undefined) ??
-    0;
+    (sameTrack ? metadata?.media_duration : undefined);
+  const duration =
+    typeof rawDuration === "number" &&
+    Number.isFinite(rawDuration) &&
+    rawDuration > 0
+      ? rawDuration
+      : 0;
   const sonosUpdated = Date.parse(attrs.media_position_updated_at ?? "");
   const remotePos =
     sameTrack && spotify?.state === entity?.state
@@ -82,9 +90,12 @@ export function playback(
     Number.isFinite(remotePos) &&
     Number.isFinite(remoteUpdated) &&
     (!Number.isFinite(sonosUpdated) || remoteUpdated > sonosUpdated);
-  const rawPosition = useRemotePosition
-    ? remotePos
-    : (attrs.media_position ?? 0);
+  const sonosPos =
+    typeof attrs.media_position === "number" &&
+    Number.isFinite(attrs.media_position)
+      ? attrs.media_position
+      : 0;
+  const rawPosition = useRemotePosition ? remotePos : sonosPos;
   const positionUpdatedAt = useRemotePosition
     ? metadata?.media_position_updated_at
     : attrs.media_position_updated_at;
@@ -103,6 +114,16 @@ export function playback(
           sameTrack ? metadata?.sp_track_uri_origin : undefined,
           sameTrack ? metadata?.media_content_id : undefined,
         );
+  const trimmedContent = content.trim();
+  const isTrackSpecificUri = TRACK_SPECIFIC_URI_RE.test(trimmedContent);
+  const fallbackTrackKey =
+    mode === "idle"
+      ? undefined
+      : isTrackSpecificUri
+        ? trimmedContent
+        : sonosTitle
+          ? `${trimmedContent}|${sonosTitle}`
+          : undefined;
   const art =
     attrs.entity_picture ||
     (sameTrack
@@ -139,6 +160,7 @@ export function playback(
     muted: room.muted,
     unavailable,
     trackId,
+    fallbackTrackKey,
     duration,
     position,
     rawPosition,

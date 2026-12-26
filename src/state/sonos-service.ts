@@ -8,9 +8,21 @@ function available(hass: Hass, id: string) {
 }
 
 export function group(hass: Hass, target: string) {
-  const members = hass.states[target]?.attributes.group_members;
+  const targetState = available(hass, target);
+  const rawMembers = hass.states[target]?.attributes.group_members;
+  const candidateCoordinator = rawMembers?.[0] || target;
+  const candidateList = hass.states[candidateCoordinator]?.attributes.group_members;
+  // Ignore stale group_members on an offline speaker if the coordinator no longer lists it.
+  const targetStillGrouped =
+    !!targetState ||
+    candidateCoordinator === target ||
+    (!!available(hass, candidateCoordinator) &&
+      !!candidateList?.includes(target));
+  const members = targetStillGrouped ? rawMembers : undefined;
   const coordinator = members?.[0] || target;
-  const list = hass.states[coordinator]?.attributes.group_members;
+  const list = targetStillGrouped
+    ? hass.states[coordinator]?.attributes.group_members
+    : undefined;
   const ids = Array.from(
     new Set(list?.length ? list : members?.length ? members : [target]),
   );

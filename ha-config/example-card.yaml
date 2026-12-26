@@ -4,7 +4,10 @@ bounce_script: script.spotify_play_on_sonos
 bounce_device_name: "HA Bounce"
 # theme: album # album | dark-technical
 # theme_select_entity: input_select.spotify_card_theme # optional
+# per_room_theme: true # omit to choose in Appearance, false for global only
+# visualizer_preset: mirrored_bars
 # visualizer_select_entity: input_select.spotify_visualizer_style # optional
+# visualizer_auto_rotate: false # cycle visualizer preset on each track change
 # audio_features_lookup: true # set false on offline LANs
 default_speaker: media_player.living_room_sonos
 poll_interval_seconds: 15

@@ -1,10 +1,12 @@
 import type { TrackAudioFeatures } from "../state/audio-features";
 import type { VisualizerFrame, VisualizerPalette } from "./types";
+import { trackHash } from "./beat-sync";
 
 export interface AudioSynthOptions {
   features?: TrackAudioFeatures | null;
   muted?: boolean;
   position?: number;
+  beatOffset?: number;
   preview?: boolean;
   background?: boolean;
 }
@@ -32,9 +34,7 @@ export class AudioSynth {
   private lastPosition?: number;
 
   constructor(seed: string) {
-    let hash = 2166136261;
-    for (const c of seed)
-      hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0;
+    const hash = trackHash(seed);
     this.baseBpm = 92 + (hash % 43);
     this.phase = (hash % 628) / 100;
   }
@@ -96,7 +96,13 @@ export class AudioSynth {
       }
     }
 
-    const beatPhase = ((((this.beatTime * bpm) / 60) % 1) + 1) % 1;
+    const beatOffset =
+      typeof options?.beatOffset === "number" &&
+      Number.isFinite(options.beatOffset)
+        ? options.beatOffset
+        : 0;
+    const beatPhase =
+      (((((this.beatTime - beatOffset) * bpm) / 60) % 1) + 1) % 1;
     const beat = isPlaying && !silent ? Math.exp(-6 * beatPhase) : 0;
 
     let energy = 0;

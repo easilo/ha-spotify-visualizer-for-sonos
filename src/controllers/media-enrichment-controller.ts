@@ -21,6 +21,10 @@ export class MediaEnrichmentController implements ReactiveController {
   private colorExtracted = false;
   private colorLoading = false;
   private artAbort?: AbortController;
+  private artCandidates: string[] = [];
+  private failedArtUrls = new Set<string>();
+  private wasUnavailable = false;
+  private lastMode?: Playback["mode"];
   private featureTrackId = "";
   private featureAbort?: AbortController;
   private appliedPalette?: VisualizerPalette;
@@ -55,6 +59,10 @@ export class MediaEnrichmentController implements ReactiveController {
     this.artAbort = undefined;
     this.art = undefined;
     this.artFailed = false;
+    this.artCandidates = [];
+    this.failedArtUrls.clear();
+    this.wasUnavailable = false;
+    this.lastMode = undefined;
     this.colorKey = "";
     this.colorExtracted = false;
     this.colorLoading = false;
@@ -89,15 +97,49 @@ export class MediaEnrichmentController implements ReactiveController {
   }
 
   private updateArt(p: Playback) {
-    if (p.art || p.mode !== "idle") {
-      if (this.art !== p.art) {
-        this.art = p.art;
+    const reconnected =
+      (this.wasUnavailable && !p.unavailable) ||
+      (this.lastMode === "idle" && p.mode !== "idle");
+    this.wasUnavailable = p.unavailable;
+    this.lastMode = p.mode;
+
+    if (reconnected) {
+      this.failedArtUrls.clear();
+      this.artFailed = false;
+      if (!this.colorExtracted) this.colorKey = "";
+    }
+
+    const nextCandidates = Array.from(
+      new Set(
+        [p.art, ...p.artCandidates].filter((url): url is string => !!url),
+      ),
+    );
+    if (nextCandidates.length || p.mode !== "idle") {
+      const nextSet = new Set(nextCandidates);
+      for (const failed of this.failedArtUrls) {
+        if (!nextSet.has(failed)) this.failedArtUrls.delete(failed);
+      }
+      this.artCandidates = nextCandidates;
+      const available = nextCandidates.find(
+        (url) => !this.failedArtUrls.has(url),
+      );
+      if (available) {
+        if (this.art !== available || this.artFailed) {
+          this.art = available;
+          this.artFailed = false;
+        }
+      } else if (!nextCandidates.length) {
+        this.art = undefined;
         this.artFailed = false;
+      } else {
+        this.art = nextCandidates[0];
+        this.artFailed = true;
       }
     }
+
     const candidates = Array.from(
       new Set(
-        [this.art, ...p.artCandidates].filter((url): url is string => !!url),
+        [this.art, ...this.artCandidates].filter((url): url is string => !!url),
       ),
     );
     const key = candidates.length
@@ -121,7 +163,13 @@ export class MediaEnrichmentController implements ReactiveController {
         if (this.colorKey !== key || controller.signal.aborted) return;
         this.artAbort = undefined;
         this.colorLoading = false;
-        if (!palette) return;
+        if (!palette) {
+          if (this.artFailed && this.palette !== neutral) {
+            this.palette = neutral;
+            this.host.requestUpdate();
+          }
+          return;
+        }
         this.colorExtracted = true;
         this.palette = palette;
         this.host.requestUpdate();
@@ -134,13 +182,30 @@ export class MediaEnrichmentController implements ReactiveController {
     );
   }
 
-  handleArtError = () => {
+  handleArtError = (failedSrc?: string) => {
+    if (failedSrc !== undefined && failedSrc !== this.art) return;
+    if (this.art) this.failedArtUrls.add(this.art);
+    const fallback = this.artCandidates.find(
+      (url) => !this.failedArtUrls.has(url),
+    );
+    if (fallback && fallback !== this.art) {
+      this.art = fallback;
+      this.artFailed = false;
+      this.host.requestUpdate();
+      return;
+    }
     if (this.artFailed) return;
     this.artFailed = true;
+    if (!this.colorLoading && !this.colorExtracted && this.palette !== neutral) {
+      this.palette = neutral;
+      this.applyHostPalette();
+    }
     this.host.requestUpdate();
   };
 
   handleArtLoad = (image: HTMLImageElement) => {
+    const src = image.getAttribute("src");
+    if (src !== null && src !== this.art) return;
     if (this.colorExtracted || this.colorLoading || !this.colorKey) return;
     const key = this.colorKey;
     this.colorLoading = true;

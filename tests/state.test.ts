@@ -11,11 +11,22 @@ import {
 import { isCrossOrigin } from "../src/state/color-extractor";
 import { playback } from "../src/state/hybrid-store";
 import {
+  claimAutoRotate,
+  clearAutoRotateClaim,
+  clearBeatOffset,
+  clearRoomTheme,
+  migrateBeatOffset,
   read as readPref,
+  readBeatOffset,
+  readRoomTheme,
+  saveBeatOffset,
+  saveRoomTheme,
   selectPreset,
   selectTheme,
   themeId,
+  upgradeAutoRotateClaim,
 } from "../src/state/preferences";
+import { nextPresetId, presets } from "../src/visualizers/registry";
 import { resolveVisualizerPalette } from "../src/themes/palette";
 import {
   command,
@@ -271,14 +282,22 @@ describe("fetchAudioFeatures", () => {
     speechiness: 0.03,
   };
 
+  const store = new Map<string, string>();
+  const cacheKey = "spotify-sonos-card:audio-features";
+
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, value),
+    });
+  });
+
   afterEach(() => {
     clearAudioFeaturesCache();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.clear();
-    }
   });
 
   it("parses valid ReccoBeats JSON and caches hits in memory", async () => {
@@ -298,17 +317,7 @@ describe("fetchAudioFeatures", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("uses sessionStorage cache for both hits and cached null misses", async () => {
-    const store = new Map<string, string>();
-    vi.stubGlobal("sessionStorage", {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value);
-      },
-      removeItem: (key: string) => {
-        store.delete(key);
-      },
-    });
+  it("uses localStorage for both hits and cached null misses after a reload", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
@@ -332,6 +341,111 @@ describe("fetchAudioFeatures", () => {
     expect(await fetchAudioFeatures(missId)).toBeNull();
     clearAudioFeaturesCache();
     expect(await fetchAudioFeatures(missId)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts the oldest result after 200 tracks without touching other HA data", async () => {
+    const id = (n: number) => String(n).padStart(22, "0");
+    store.set("other", "unchanged");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    for (let i = 0; i <= 200; i++) await fetchAudioFeatures(id(i));
+    expect(JSON.parse(store.get(cacheKey)!)).toHaveLength(200);
+    clearAudioFeaturesCache();
+    expect(await fetchAudioFeatures(id(1))).toEqual(sampleFeatures);
+    expect(await fetchAudioFeatures(id(200))).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(201);
+    await fetchAudioFeatures(id(0));
+    expect(fetchMock).toHaveBeenCalledTimes(202);
+    expect(store.get("other")).toBe("unchanged");
+  });
+
+  it("drops expired and malformed rows and shrinks the cache under quota pressure", async () => {
+    store.set(
+      cacheKey,
+      JSON.stringify([
+        ["expired", { value: null, expiresAt: Date.now() - 1 }],
+        ["older", { value: sampleFeatures }],
+        [trackId, { value: { tempo: -1 } }],
+      ]),
+    );
+    const setItem = vi
+      .spyOn(localStorage, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ content: [sampleFeatures] }),
+      }),
+    );
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(setItem).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(setItem.mock.calls[0][1])).toHaveLength(2);
+    expect(JSON.parse(store.get(cacheKey)!)).toEqual([
+      [trackId, { value: sampleFeatures }],
+    ]);
+  });
+
+  it("stops retrying at zero capacity and retains the new result in memory", async () => {
+    const previous = JSON.stringify(
+      ["one", "two", "three"].map((id) => [id, { value: sampleFeatures }]),
+    );
+    store.set(cacheKey, previous);
+    const setItem = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(setItem.mock.calls.map(([, raw]) => JSON.parse(raw).length)).toEqual([
+      4, 2, 1,
+    ]);
+    expect(store.get(cacheKey)).toBe(previous);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("uses memory when persistent storage is unavailable", async () => {
+    const denied = () => {
+      throw new Error("Disabled");
+    };
+    vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ content: [sampleFeatures] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("expires an in-memory miss at 24 hours without reloading", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ content: [sampleFeatures] }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await fetchAudioFeatures(trackId)).toBeNull();
+    store.clear();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 - 1);
+    expect(await fetchAudioFeatures(trackId)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
@@ -366,6 +480,7 @@ describe("fetchAudioFeatures", () => {
     expect(await fetchAudioFeatures(idEmpty)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
+    clearAudioFeaturesCache();
     await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1);
     expect(await fetchAudioFeatures(id404)).toEqual(sampleFeatures);
     expect(await fetchAudioFeatures(idEmpty)).toEqual(sampleFeatures);
@@ -923,6 +1038,25 @@ it("validates theme and theme_select_entity config fields", () => {
   expect(() =>
     validateConfig({ ...config, theme_select_entity: "" }),
   ).toThrow("Invalid theme_select_entity.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: true,
+      per_room_theme: true,
+    }),
+  ).not.toThrow();
+  expect(() =>
+    validateConfig({
+      ...config,
+      visualizer_auto_rotate: "yes" as unknown as boolean,
+    }),
+  ).toThrow("visualizer_auto_rotate must be a boolean.");
+  expect(() =>
+    validateConfig({
+      ...config,
+      per_room_theme: "yes" as unknown as boolean,
+    }),
+  ).toThrow("per_room_theme must be a boolean.");
 });
 
 it("resolves themeId in order: helper > localStorage > config > default, falling through invalid values", async () => {
@@ -989,4 +1123,332 @@ it("resolves visualizer palette for album vs dark-technical themes", () => {
   expect(darkTech.primary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.secondary).toMatch(/^#[0-9a-f]{6}$/);
   expect(darkTech.glow).toContain("0.22");
+});
+
+it("persists, updates, clears, and bounds per-track beat offsets in localStorage", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(readBeatOffset(undefined)).toBe(0);
+
+    saveBeatOffset("trackA", 0.1234);
+    saveBeatOffset("trackB", -0.085);
+    expect(readBeatOffset("trackA")).toBe(0.123);
+    expect(readBeatOffset("trackB")).toBe(-0.085);
+
+    // Saving ~0 prunes the track entry cleanly
+    saveBeatOffset("trackA", 0);
+    expect(readBeatOffset("trackA")).toBe(0);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      trackB: -0.085,
+    });
+
+    // Clearing removes the entry
+    clearBeatOffset("trackB");
+    expect(readBeatOffset("trackB")).toBe(0);
+
+    // Handles malformed storage gracefully
+    storage.set("spotify-sonos-card:beat-offsets", "{bad json");
+    expect(readBeatOffset("trackA")).toBe(0);
+    storage.set("spotify-sonos-card:beat-offsets", JSON.stringify(["array"]));
+    expect(readBeatOffset("trackA")).toBe(0);
+
+    // Bounds stored entries to max 200 (evicts oldest)
+    storage.clear();
+    for (let i = 0; i < 205; i++) {
+      saveBeatOffset(`track-${i}`, 0.05);
+    }
+    expect(readBeatOffset("track-0")).toBe(0);
+    expect(readBeatOffset("track-4")).toBe(0);
+    expect(readBeatOffset("track-5")).toBe(0.05);
+    expect(readBeatOffset("track-204")).toBe(0.05);
+
+    // Migrates fallback offset to resolved canonical track ID and prunes fallback entry
+    storage.clear();
+    saveBeatOffset("x-rincon-queue:R#0|song a", 0.115);
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("x-rincon-queue:R#0|song a")).toBe(0);
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+    expect(JSON.parse(storage.get("spotify-sonos-card:beat-offsets")!)).toEqual({
+      "4cOdK2wGLETKBW3PvgPWqT": 0.115,
+    });
+    // No-op migration preserves existing canonical offset when fallback has no saved entry
+    migrateBeatOffset("x-rincon-queue:R#0|song a", "4cOdK2wGLETKBW3PvgPWqT");
+    expect(readBeatOffset("4cOdK2wGLETKBW3PvgPWqT")).toBe(0.115);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("deduplicates shared auto-rotate claims across cards including late trackId upgrades", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const first = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "classic_spectrum",
+    );
+    expect(first).toEqual({ claimed: true, preset: "classic_spectrum" });
+
+    // Second card seeing the same fallback key does not claim again
+    const second = claimAutoRotate(
+      "local",
+      "media_player.den",
+      { fallbackKey: "x-rincon-queue:R#0|song b" },
+      () => "mesh_grid",
+    );
+    expect(second).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // Upgrading claim with late-resolved trackId prevents a second card seeing trackId from double-advancing
+    upgradeAutoRotateClaim("local", "media_player.den", {
+      trackId: "2222222222222222222222",
+      fallbackKey: "x-rincon-queue:R#0|song b",
+    });
+    const third = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "2222222222222222222222",
+        fallbackKey: "x-rincon-queue:R#0|song b",
+      },
+      () => "mesh_grid",
+    );
+    expect(third).toEqual({ claimed: false, preset: "classic_spectrum" });
+
+    // A genuinely new track claims and advances
+    const next = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "mesh_grid",
+    );
+    expect(next).toEqual({ claimed: true, preset: "mesh_grid" });
+
+    // Claims expire after the dedupe TTL window so later repeats can rotate again
+    const later = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "equalizer_rings",
+      Date.now() + 15_000,
+    );
+    expect(later).toEqual({ claimed: true, preset: "equalizer_rings" });
+
+    // Clearing claim on idle/anchor allows immediate repeat sequence without waiting for TTL
+    clearAutoRotateClaim("local", "media_player.den");
+    const afterClear = claimAutoRotate(
+      "local",
+      "media_player.den",
+      {
+        trackId: "3333333333333333333333",
+        fallbackKey: "x-rincon-queue:R#0|song c",
+      },
+      () => "wavy_form",
+    );
+    expect(afterClear).toEqual({ claimed: true, preset: "wavy_form" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps reused Sonos stream URLs distinct by title while treating track-specific Spotify URIs as stable", () => {
+  const attrs = hass.states[a]!.attributes;
+  attrs.source = "Radio";
+  attrs.media_content_id = "x-sonosapi-stream:s25111?sid=254";
+  attrs.media_title = "First Song";
+  const first = playback(hass, config, a, time);
+
+  attrs.media_artist = "Band One";
+  const enriched = playback(hass, config, a, time);
+  expect(enriched.fallbackTrackKey).toBe(first.fallbackTrackKey);
+
+  attrs.media_title = "Second Song";
+  const second = playback(hass, config, a, time);
+  expect(second.fallbackTrackKey).not.toBe(first.fallbackTrackKey);
+  expect(second.fallbackTrackKey).toBe(
+    "x-sonosapi-stream:s25111?sid=254|second song",
+  );
+
+  // Track-specific URI (such as demo spotify:track:0) stays stable across title changes
+  attrs.source = "Spotify";
+  attrs.media_content_id = "spotify:track:0";
+  attrs.media_title = "Neon Tides";
+  const demoTrack = playback(hass, config, a, time);
+  expect(demoTrack.fallbackTrackKey).toBe("spotify:track:0");
+});
+
+it("cycles presets cleanly in nextPresetId", () => {
+  expect(nextPresetId(presets[0]!.id)).toBe(presets[1]!.id);
+  expect(nextPresetId(presets[presets.length - 1]!.id)).toBe(presets[0]!.id);
+  expect(nextPresetId("unknown_preset")).toBe(presets[0]!.id);
+});
+
+it("resolves per-room themes while falling back to existing resolution order for other rooms", () => {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+    clear: () => storage.clear(),
+  });
+  try {
+    const helper = "input_select.card_theme";
+    const living = "media_player.living_room_sonos";
+    const kitchen = "media_player.kitchen_sonos";
+
+    // Without any per-room entry, resolution matches existing order identically
+    expect(themeId(hass, helper, "dark-technical", living)).toBe(
+      "dark-technical",
+    );
+    storage.set("spotify-sonos-card:theme", "album");
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    hass.states[helper] = { state: "dark-technical", attributes: {} };
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Saving a per-room theme overrides only that room; other rooms fall back to existing order
+    saveRoomTheme(living, "album");
+    expect(readRoomTheme(living)).toBe("album");
+    expect(readRoomTheme(kitchen)).toBeUndefined();
+    expect(themeId(hass, helper, "dark-technical", living)).toBe("album");
+    expect(themeId(hass, helper, "album", kitchen)).toBe("dark-technical");
+
+    // Omitting roomEntity preserves existing 3-arg resolution
+    expect(themeId(hass, helper, "album")).toBe("dark-technical");
+
+    // Clearing the per-room theme restores existing resolution order
+    clearRoomTheme(living);
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, helper, "album", living)).toBe("dark-technical");
+
+    // Corrupted room-themes JSON falls back cleanly
+    storage.set("spotify-sonos-card:room-themes", "{corrupt");
+    expect(readRoomTheme(living)).toBeUndefined();
+    expect(themeId(hass, undefined, "dark-technical", living)).toBe("album");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shrinks the audio-features cache for legacy quota error names and codes", async () => {
+  const store = new Map<string, string>();
+  const cacheKey = "spotify-sonos-card:audio-features";
+  const sampleFeatures = {
+    tempo: 120,
+    energy: 0.7,
+    danceability: 0.6,
+    loudness: -6,
+    acousticness: 0.1,
+    speechiness: 0.05,
+  };
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    removeItem: (k: string) => {
+      store.delete(k);
+    },
+    clear: () => store.clear(),
+  });
+  try {
+    const legacyErrors: Array<unknown> = [
+      Object.assign(new Error("Firefox quota"), {
+        name: "NS_ERROR_DOM_QUOTA_REACHED",
+      }),
+      Object.assign(new Error("WebKit quota"), {
+        name: "QUOTA_EXCEEDED_ERR",
+      }),
+      { name: "UnknownError", code: 22 },
+      { name: "UnknownError", code: 1014 },
+    ];
+    for (let i = 0; i < legacyErrors.length; i++) {
+      clearAudioFeaturesCache();
+      store.set(
+        cacheKey,
+        JSON.stringify([
+          ["older1", { value: sampleFeatures }],
+          ["older2", { value: sampleFeatures }],
+        ]),
+      );
+      const trackId = `4cOdK2wGLETKBW3PvgPWq${i}`;
+      const setItem = vi
+        .spyOn(localStorage, "setItem")
+        .mockImplementationOnce(() => {
+          throw legacyErrors[i];
+        });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({ content: [sampleFeatures] }),
+        }),
+      );
+      expect(await fetchAudioFeatures(trackId)).toEqual(sampleFeatures);
+      expect(setItem).toHaveBeenCalledTimes(2);
+      const saved = JSON.parse(store.get(cacheKey)!) as Array<[string, unknown]>;
+      expect(saved.map(([k]) => k)).toEqual([trackId]);
+      setItem.mockRestore();
+    }
+  } finally {
+    clearAudioFeaturesCache();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ignores stale group_members on an offline speaker when coordinator no longer lists it", () => {
+  // b went offline with stale group_members pointing to a, while a ungrouped b
+  hass.states[a] = {
+    state: "playing",
+    attributes: { volume_level: 0.4, group_members: [a], media_title: "Live" },
+  };
+  hass.states[b] = {
+    state: "unavailable",
+    attributes: { group_members: [a, b] },
+  };
+  const g = group(hass, b);
+  expect(g.coordinator).toBe(b);
+  expect(g.ids).toEqual([b]);
+  const p = playback(hass, config, b, time);
+  expect(p.unavailable).toBe(true);
+  expect(p.mode).toBe("idle");
+
+  // If a still actively lists b in its group_members, a remains coordinator
+  hass.states[a]!.attributes.group_members = [a, b];
+  expect(group(hass, b).coordinator).toBe(a);
+});
+
+it("sanitizes non-finite and negative media_duration and media_position in playback()", () => {
+  hass.states[a]!.attributes.media_duration = -10;
+  hass.states[a]!.attributes.media_position = Number.NaN;
+  const p1 = playback(hass, config, a, time);
+  expect(p1.duration).toBe(0);
+  expect(p1.rawPosition).toBe(0);
+  expect(Number.isFinite(p1.position)).toBe(true);
+
+  hass.states[a]!.attributes.media_duration = Number.NaN;
+  hass.states[a]!.attributes.media_position = Number.POSITIVE_INFINITY;
+  const p2 = playback(hass, config, a, time);
+  expect(p2.duration).toBe(0);
+  expect(p2.rawPosition).toBe(0);
+  expect(Number.isFinite(p2.position)).toBe(true);
 });

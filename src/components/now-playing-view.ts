@@ -43,7 +43,7 @@ export interface Actions {
   closeMenu?: () => void;
   play: (uri: string, item?: Item) => void;
   artLoaded?: (image: HTMLImageElement) => void;
-  artError?: () => void;
+  artError?: (src?: string) => void;
 }
 export interface NowPlayingOptions {
   suspended?: boolean;
@@ -52,6 +52,7 @@ export interface NowPlayingOptions {
   sleepSeconds?: number;
   quickPlay?: Item[];
   theme?: ThemeId;
+  beatOffset?: number;
 }
 const VOLUME_STEP = 0.05;
 
@@ -73,6 +74,7 @@ export function nowPlayingView(
     sleepSeconds = 0,
     quickPlay = [],
     theme = "album",
+    beatOffset = 0,
   } = options;
   const idle = p.mode === "idle";
   const connect = p.mode === "spotify_connect";
@@ -117,6 +119,7 @@ export function nowPlayingView(
         .volume=${effectiveVolume}
         .muted=${muted}
         .position=${position}
+        .beatOffset=${beatOffset}
         .features=${features}
         .preset=${preset}
         .theme=${theme}
@@ -126,8 +129,8 @@ export function nowPlayingView(
     </div>
     <div class="scrim" aria-hidden="true"></div>
     <header class="card-header">
-      <span class=${`badge${badgeState}`}
-        ><span class="dot"></span>${sourceLabel}</span
+      <span class=${`badge${badgeState}`} title=${sourceLabel}
+        ><span class="dot"></span><span class="badge-label">${sourceLabel}</span></span
       >
       <div class="actions">
         <button aria-label="Search Spotify" @click=${() => a.open("search")}>
@@ -230,7 +233,7 @@ export function nowPlayingView(
                         src=${art}
                         alt=""
                         @load=${(e: Event) => a.artLoaded?.(e.currentTarget as HTMLImageElement)}
-                        @error=${() => a.artError?.()}
+                        @error=${(e: Event) => a.artError?.((e.currentTarget as HTMLImageElement).getAttribute("src") ?? undefined)}
                       />`
                     : icon(mdiMusic)
                 }

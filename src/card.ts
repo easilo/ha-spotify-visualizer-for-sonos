@@ -25,15 +25,33 @@ import {
 } from "./state/sonos-service";
 import { SpotifyService } from "./state/spotify-service";
 import {
+  claimAutoRotate,
+  clearAutoRotateClaim,
+  clearAutoRotateClaimIfMatching,
+  clearBeatOffset,
+  clearRoomTheme,
+  migrateBeatOffset,
   presetId,
+  readBeatOffset,
   readRecentPlaylists,
+  readRoomTheme,
   readSleepEnds,
   recordRecentPlaylist,
+  saveBeatOffset,
+  saveRoomTheme,
   saveSleepEnds,
   selectPreset,
   selectTheme,
   themeId,
+  upgradeAutoRotateClaim,
 } from "./state/preferences";
+import { nextPresetId } from "./visualizers/registry";
+import {
+  computeBeatOffsetFromTaps,
+  normalizeBeatOffset,
+  nudgeBeatOffset,
+  resolveTrackBpm,
+} from "./visualizers/beat-sync";
 import { ensureDarkTechnicalFonts } from "./themes/fonts";
 import { KioskController } from "./controllers/kiosk-controller";
 import { MediaEnrichmentController } from "./controllers/media-enrichment-controller";
@@ -58,6 +76,24 @@ const QUICK_PLAY_PLAYLIST_LIMIT = 8;
 const QUICK_PLAY_TTL_MS = 5 * 60 * 1000;
 const BUSY_DELAY_MS = 350;
 const ERROR_AUTO_DISMISS_MS = 8000;
+const BEAT_TAP_TIMEOUT_MS = 4000;
+const BEAT_TAP_WINDOW = 8;
+
+interface TrackIdentity {
+  trackId?: string;
+  fallbackKey?: string;
+}
+
+function isSameTrackIdentity(
+  prev: TrackIdentity | undefined,
+  curr: TrackIdentity,
+): boolean {
+  if (!prev) return false;
+  if (prev.trackId && curr.trackId) return prev.trackId === curr.trackId;
+  return Boolean(
+    prev.fallbackKey && curr.fallbackKey && prev.fallbackKey === curr.fallbackKey,
+  );
+}
 
 export class SpotifySonosCard extends LitElement {
   static styles = styles;
@@ -109,7 +145,18 @@ export class SpotifySonosCard extends LitElement {
   private sleepEnds = new Map<string, number>();
   private themeOverride?: ThemeId;
   private lastThemeHelperEntity?: Entity;
+  private hasSeenThemeHelper = false;
   private activeTheme: ThemeId = "album";
+  private roomThemeMode = false;
+  private presetOverride?: string;
+  private lastPresetHelperEntity?: Entity;
+  private hasSeenPresetHelper = false;
+  private lastAutoRotateTrack?: TrackIdentity;
+  private activeTrack?: TrackIdentity;
+  private beatTapTrack?: string;
+  private beatTapPositions: number[] = [];
+  private beatTapBpm?: number;
+  private lastBeatTapAt = 0;
   private kiosk = new KioskController(this, () => {
     if (this.panel) this.close();
     this.menuOpen = false;
@@ -132,6 +179,10 @@ export class SpotifySonosCard extends LitElement {
     resumedAt: number;
     rawUpdated: string;
   };
+
+  static getConfigElement() {
+    return document.createElement("spotify-sonos-card-editor");
+  }
 
   static getStubConfig(): CardConfig {
     return {
@@ -180,8 +231,16 @@ export class SpotifySonosCard extends LitElement {
     this.sleepEnds = readSleepEnds();
     this.themeOverride = undefined;
     this.lastThemeHelperEntity = undefined;
+    this.hasSeenThemeHelper = false;
+    this.roomThemeMode = false;
+    this.presetOverride = undefined;
+    this.lastPresetHelperEntity = undefined;
+    this.hasSeenPresetHelper = false;
+    this.lastAutoRotateTrack = undefined;
+    this.activeTrack = undefined;
     this.metadataRefresh.clear();
     this.pendingMetadataTitle = undefined;
+    this.resetBeatTaps();
     this.resetTimeline();
     this.requestUpdate();
   }
@@ -752,8 +811,13 @@ export class SpotifySonosCard extends LitElement {
       this.media.clear();
       this.target = id;
       this.snapshot = undefined;
+      this.themeOverride = undefined;
+      this.roomThemeMode = false;
+      this.lastAutoRotateTrack = undefined;
+      this.activeTrack = undefined;
       this.metadataRefresh.clear();
       this.pendingMetadataTitle = undefined;
+      this.resetBeatTaps();
       this.resetTimeline();
       this.close();
     });
@@ -825,17 +889,231 @@ export class SpotifySonosCard extends LitElement {
     return this.run(null, () => setMute(this.hass, current.room.ids, !muted));
   };
 
+  private resetBeatTaps() {
+    this.beatTapTrack = undefined;
+    this.beatTapPositions = [];
+    this.beatTapBpm = undefined;
+    this.lastBeatTapAt = 0;
+  }
+
+  private beatTrackKey(p: Playback): string | undefined {
+    if (p.mode === "idle") return undefined;
+    if (p.trackId) return p.trackId;
+    if (
+      this.activeTrack?.trackId &&
+      p.fallbackTrackKey &&
+      this.activeTrack.fallbackKey === p.fallbackTrackKey
+    ) {
+      return this.activeTrack.trackId;
+    }
+    return p.fallbackTrackKey;
+  }
+
+  private syncBeatTrack(p: Playback) {
+    if (p.mode === "idle" || (!p.trackId && !p.fallbackTrackKey)) {
+      this.activeTrack = undefined;
+      this.resetBeatTaps();
+      return;
+    }
+    const curr: TrackIdentity = {
+      trackId: p.trackId,
+      fallbackKey: p.fallbackTrackKey,
+    };
+    if (isSameTrackIdentity(this.activeTrack, curr)) {
+      const prev = this.activeTrack!;
+      if (!prev.trackId && curr.trackId && prev.fallbackKey) {
+        migrateBeatOffset(prev.fallbackKey, curr.trackId);
+        if (this.beatTapTrack === prev.fallbackKey) {
+          this.beatTapTrack = curr.trackId;
+        }
+      }
+      this.activeTrack = {
+        trackId: curr.trackId ?? prev.trackId,
+        fallbackKey: curr.fallbackKey ?? prev.fallbackKey,
+      };
+    } else {
+      this.activeTrack = curr;
+      this.resetBeatTaps();
+    }
+
+    const key = this.beatTrackKey(p);
+    if (
+      key &&
+      this.beatTapTrack === key &&
+      this.beatTapPositions.length > 0 &&
+      this.beatTapBpm !== undefined
+    ) {
+      const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+      if (Math.abs(bpm - this.beatTapBpm) > 1e-6) {
+        this.beatTapBpm = bpm;
+        const recomputed = computeBeatOffsetFromTaps(this.beatTapPositions, bpm);
+        if (recomputed !== null) {
+          saveBeatOffset(key, recomputed);
+        }
+      }
+    }
+  }
+
+  private currentPosition(p: Playback, now: number): number {
+    return (
+      this.seek ??
+      (p.playing
+        ? this.anchoredPosition(p, now)
+        : this.pausedPosition?.seed === p.seed
+          ? this.pausedPosition.position
+          : undefined) ??
+      p.position
+    );
+  }
+
+  private tapBeatSync = () => {
+    if (!this.hass || !this.config) return;
+    const now = Date.now();
+    const p = this.computeState(now);
+    const key = this.beatTrackKey(p);
+    if (!key || !p.playing) return;
+    if (
+      this.beatTapTrack !== key ||
+      (this.lastBeatTapAt > 0 && now - this.lastBeatTapAt > BEAT_TAP_TIMEOUT_MS)
+    ) {
+      this.beatTapTrack = key;
+      this.beatTapPositions = [];
+    }
+    this.lastBeatTapAt = now;
+    this.beatTapPositions = [
+      ...this.beatTapPositions.slice(-(BEAT_TAP_WINDOW - 1)),
+      this.currentPosition(p, now),
+    ];
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    this.beatTapBpm = bpm;
+    const offset = computeBeatOffsetFromTaps(this.beatTapPositions, bpm);
+    if (offset !== null) {
+      saveBeatOffset(key, offset);
+    }
+    this.requestUpdate();
+  };
+
+  private nudgeBeatSync = (deltaSeconds: number) => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    if (!key) return;
+    this.resetBeatTaps();
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    const next = nudgeBeatOffset(readBeatOffset(key), deltaSeconds, bpm);
+    saveBeatOffset(key, next);
+    this.requestUpdate();
+  };
+
+  private setBeatSyncOffset = (offsetSeconds: number) => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    if (!key) return;
+    this.resetBeatTaps();
+    const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+    const next = normalizeBeatOffset(offsetSeconds, bpm);
+    saveBeatOffset(key, next);
+    this.requestUpdate();
+  };
+
+  private resetBeatSync = () => {
+    if (!this.hass || !this.config) return;
+    const p = this.snapshot ?? this.computeState(Date.now());
+    const key = this.beatTrackKey(p);
+    this.resetBeatTaps();
+    if (key) clearBeatOffset(key);
+    this.requestUpdate();
+  };
+
+  private resolvePreset(): string {
+    const helper = this.config.visualizer_select_entity;
+    const helperEntity = helper ? this.hass.states[helper] : undefined;
+    if (helper) {
+      if (
+        this.hasSeenPresetHelper &&
+        helperEntity !== this.lastPresetHelperEntity
+      ) {
+        this.presetOverride = undefined;
+      }
+      this.hasSeenPresetHelper = true;
+      this.lastPresetHelperEntity = helperEntity;
+    }
+    if (this.presetOverride) return this.presetOverride;
+    return presetId(this.hass, helper, this.config.visualizer_preset);
+  }
+
+  private maybeAutoRotatePreset(p: Playback) {
+    if (!this.config.visualizer_auto_rotate) return;
+    const helper = this.config.visualizer_select_entity;
+    const scope = helper ? `helper:${helper}` : "local";
+    if (p.mode === "idle") {
+      this.lastAutoRotateTrack = undefined;
+      clearAutoRotateClaim(scope, p.room.coordinator);
+      return;
+    }
+    const curr: TrackIdentity = {
+      trackId: p.trackId,
+      fallbackKey: p.fallbackTrackKey,
+    };
+    if (!curr.trackId && !curr.fallbackKey) return;
+    if (!this.lastAutoRotateTrack) {
+      this.lastAutoRotateTrack = curr;
+      clearAutoRotateClaim(scope, p.room.coordinator, curr);
+      return;
+    }
+    if (isSameTrackIdentity(this.lastAutoRotateTrack, curr)) {
+      this.lastAutoRotateTrack = {
+        trackId: curr.trackId ?? this.lastAutoRotateTrack.trackId,
+        fallbackKey: curr.fallbackKey ?? this.lastAutoRotateTrack.fallbackKey,
+      };
+      upgradeAutoRotateClaim(
+        scope,
+        p.room.coordinator,
+        this.lastAutoRotateTrack,
+      );
+      return;
+    }
+    this.lastAutoRotateTrack = curr;
+    const claim = claimAutoRotate(scope, p.room.coordinator, curr, () =>
+      nextPresetId(this.resolvePreset()),
+    );
+    if (!claim.claimed) return;
+    const next = claim.preset;
+    const session = this.session;
+    if (helper) {
+      this.presetOverride = next;
+    }
+    void selectPreset(this.hass, next, helper, !helper).catch(() => {
+      if (helper) {
+        clearAutoRotateClaimIfMatching(scope, p.room.coordinator, curr);
+      }
+      if (this.session === session && this.presetOverride === next) {
+        this.presetOverride = undefined;
+        this.requestUpdate();
+      }
+    });
+  }
+
   private resolveTheme(): ThemeId {
     const helper = this.config.theme_select_entity;
     const helperEntity = helper ? this.hass.states[helper] : undefined;
-    if (helper && helperEntity !== this.lastThemeHelperEntity) {
-      if (this.lastThemeHelperEntity !== undefined) {
+    if (helper) {
+      if (
+        this.hasSeenThemeHelper &&
+        helperEntity !== this.lastThemeHelperEntity
+      ) {
         this.themeOverride = undefined;
       }
+      this.hasSeenThemeHelper = true;
       this.lastThemeHelperEntity = helperEntity;
     }
-    if (this.themeOverride) return this.themeOverride;
-    return themeId(this.hass, helper, this.config.theme);
+    const roomEntity =
+      this.config.per_room_theme === false ? undefined : this.target;
+    if (this.themeOverride && (!roomEntity || !readRoomTheme(roomEntity))) {
+      return this.themeOverride;
+    }
+    return themeId(this.hass, helper, this.config.theme, roomEntity);
   }
 
   private overlay(p: Playback, preset: string, theme: ThemeId) {
@@ -903,36 +1181,122 @@ export class SpotifySonosCard extends LitElement {
             ),
           () => this.run("group", () => unjoinAll(this.hass, this.target)),
         );
-      case "appearance":
+      case "appearance": {
+        const beatKey = this.beatTrackKey(p);
+        const bpm = resolveTrackBpm(p.seed, this.media.audioFeatures);
+        const offsetSeconds = beatKey ? readBeatOffset(beatKey) : 0;
+        const tapCount =
+          beatKey && this.beatTapTrack === beatKey
+            ? this.beatTapPositions.length
+            : 0;
+        const perRoomAllowed = this.config.per_room_theme !== false;
+        const lockedToRoom = this.config.per_room_theme === true;
+        const hasRoomOverride = perRoomAllowed && !!readRoomTheme(this.target);
+        const savePerRoom =
+          lockedToRoom || (perRoomAllowed && (this.roomThemeMode || hasRoomOverride));
+        const roomLabel =
+          this.config.speakers.find((s) => s.entity_id === this.target)?.label ??
+          p.label;
         return appearanceOverlay(
           theme,
           preset,
           this.media.palette,
           (id) => {
-            this.themeOverride = id;
-            this.requestUpdate();
+            if (savePerRoom) {
+              saveRoomTheme(this.target, id);
+              this.themeOverride = undefined;
+              this.requestUpdate();
+              return;
+            }
+            const session = this.session;
+            const themeHelper = this.config.theme_select_entity;
             return this.run(
               "theme",
-              () => selectTheme(this.hass, id, this.config.theme_select_entity),
+              async () => {
+                if (themeHelper) {
+                  this.themeOverride = id;
+                  this.requestUpdate();
+                }
+                try {
+                  await selectTheme(this.hass, id, themeHelper, !themeHelper);
+                } catch (e) {
+                  if (
+                    this.session === session &&
+                    this.themeOverride === id &&
+                    themeHelper
+                  ) {
+                    this.themeOverride = undefined;
+                  }
+                  throw e;
+                }
+              },
               false,
             );
           },
           (id) => {
             const session = this.session;
+            const presetHelper = this.config.visualizer_select_entity;
             return this.run(
               "preset",
               async () => {
-                await selectPreset(
-                  this.hass,
-                  id,
-                  this.config.visualizer_select_entity,
-                );
-                if (this.session === session) this.close();
+                if (presetHelper) {
+                  this.presetOverride = id;
+                  this.requestUpdate();
+                }
+                try {
+                  await selectPreset(this.hass, id, presetHelper, !presetHelper);
+                  if (this.session === session) this.close();
+                } catch (e) {
+                  if (
+                    this.session === session &&
+                    this.presetOverride === id
+                  ) {
+                    this.presetOverride = undefined;
+                  }
+                  throw e;
+                }
               },
               false,
             );
           },
+          {
+            enabled: !!beatKey,
+            playing: p.playing,
+            bpm,
+            offsetSeconds,
+            tapCount,
+            onTap: this.tapBeatSync,
+            onNudge: this.nudgeBeatSync,
+            onSetOffset: this.setBeatSyncOffset,
+            onReset: this.resetBeatSync,
+          },
+          perRoomAllowed
+            ? {
+                roomLabel,
+                enabled: savePerRoom,
+                hasOverride: hasRoomOverride,
+                lockedToRoom,
+                onToggle: (enabled) => {
+                  this.roomThemeMode = enabled;
+                  if (enabled) {
+                    saveRoomTheme(this.target, this.activeTheme);
+                    this.themeOverride = undefined;
+                  } else {
+                    clearRoomTheme(this.target);
+                    this.themeOverride = undefined;
+                  }
+                  this.requestUpdate();
+                },
+                onClear: () => {
+                  clearRoomTheme(this.target);
+                  this.themeOverride = undefined;
+                  this.requestUpdate();
+                },
+              }
+            : undefined,
+          !!this.config.visualizer_auto_rotate,
         );
+      }
       case "sleep":
         return sleepOverlay(
           this.setSleep,
@@ -962,7 +1326,15 @@ export class SpotifySonosCard extends LitElement {
         this.clearVolume(id);
       }
     }
-    if (
+    if (p.mode === "idle") {
+      window.clearTimeout(this.seekTimer);
+      this.seekTimer = undefined;
+      window.clearTimeout(this.seekCommitTimer);
+      this.seekCommitTimer = undefined;
+      this.seeking = false;
+      this.seek = undefined;
+      this.seekSeed = undefined;
+    } else if (
       this.seek !== undefined &&
       !this.seeking &&
       (this.seekSeed !== p.seed ||
@@ -994,8 +1366,14 @@ export class SpotifySonosCard extends LitElement {
     ) {
       this.fallback = undefined;
     }
+    if (this.panel === "queue" && p.mode !== "spotify_connect") {
+      this.queue = undefined;
+      this.nextPoll = 0;
+    }
     this.reconcilePendingInputs(p);
     this.media.update(p, this.config.audio_features_lookup !== false);
+    this.syncBeatTrack(p);
+    this.maybeAutoRotatePreset(p);
     this.updateTimeline(p);
     void this.maybeRefreshMetadata(p, now);
     if (p.mode === "idle" && !p.unavailable) this.ensureQuickPlay();
@@ -1016,6 +1394,8 @@ export class SpotifySonosCard extends LitElement {
     this.lastPlaying = undefined;
     this.pausedPosition = undefined;
     this.resumeAnchor = undefined;
+    window.clearTimeout(this.seekCommitTimer);
+    this.seekCommitTimer = undefined;
     if (!this.seeking) {
       window.clearTimeout(this.seekTimer);
       this.seekTimer = undefined;
@@ -1123,8 +1503,10 @@ export class SpotifySonosCard extends LitElement {
     if (!this.config || !this.hass) return nothing;
     const now = Date.now();
     const p = this.snapshot ?? this.computeState(now);
-    const preset = presetId(this.hass, this.config.visualizer_select_entity);
+    const preset = this.resolvePreset();
     const theme = this.activeTheme;
+    const beatKey = this.beatTrackKey(p);
+    const beatOffset = beatKey ? readBeatOffset(beatKey) : 0;
     return html`<ha-card
       data-theme=${theme}
       class=${this.kiosk.active ? "kiosk" : nothing}
@@ -1174,13 +1556,18 @@ export class SpotifySonosCard extends LitElement {
             if (commit) {
               const roomVersion = this.roomVersion;
               const target = p.transport;
+              const seed = p.seed;
               const elapsed = Date.now() - this.lastSeekCommit;
               if (elapsed >= SEEK_DEBOUNCE_MS) {
                 this.commitSeek(position, target, roomVersion);
               } else {
                 this.seekCommitTimer = window.setTimeout(() => {
                   this.seekCommitTimer = undefined;
-                  if (this.roomVersion === roomVersion) {
+                  if (
+                    this.roomVersion === roomVersion &&
+                    this.seekSeed === seed &&
+                    this.seek === position
+                  ) {
                     this.commitSeek(position, target, roomVersion);
                   }
                 }, SEEK_DEBOUNCE_MS - elapsed);
@@ -1203,6 +1590,7 @@ export class SpotifySonosCard extends LitElement {
           sleepSeconds: this.getSleepSeconds(p.room.coordinator, now),
           quickPlay: this.quickPlay,
           theme,
+          beatOffset,
         },
       )}
       <div class="toast-stack">
